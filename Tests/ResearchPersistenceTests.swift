@@ -8,6 +8,22 @@ final class ResearchPersistenceTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
         return url
     }
+    func testLateHealthResultKeepsNewDaysCutoffAndValue() throws {
+        let suite = "measurement-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ResearchContextStore(defaults: defaults)
+        let midnight = ResearchClock.calendar.startOfDay(for: Date())
+        let yesterday = midnight.addingTimeInterval(-1)
+        store.updateMeasurement("step_count", at: midnight) { $0.stepCount = 0 }
+        store.updateMeasurement("step_count", at: yesterday) { $0.stepCount = 8000 }
+        store.updateMeasurement("calendar_events", at: yesterday) { $0.calendarEvents = [] }
+        let context = try XCTUnwrap(store.load())
+        XCTAssertEqual(context.stepCount, 0)
+        XCTAssertEqual(context.measurementUpdatedAt?["step_count"], midnight)
+        XCTAssertEqual(context.measurementUpdatedAt?["calendar_events"], yesterday)
+    }
+
     func testAppendAndRetryKeepExactlyOneRecord() throws {
         let url = try temporaryDirectory().appendingPathComponent("events.jsonl")
         let data = Data(#"{"event_id":"same","answer":"kept"}"#.utf8)

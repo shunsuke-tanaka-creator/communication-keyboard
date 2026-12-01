@@ -76,55 +76,56 @@ final class ResearchContextCollector {
             NSLog("[MFK-Research] HealthKit auth ok=\(ok) error=\(String(describing: error))") // 追加: デバッグ
             guard let self, ok, error == nil else { completion(); return }
             let group = DispatchGroup()
-            let todayStart = ResearchClock.calendar.startOfDay(for: Date())
-            let lastHourStart = Date().addingTimeInterval(-3600) // 追加: 直近1時間（平均系の集計窓）
+            let measuredAt = Date()
+            let todayStart = ResearchClock.calendar.startOfDay(for: measuredAt)
+            let lastHourStart = measuredAt.addingTimeInterval(-3600) // 追加: 直近1時間（平均系の集計窓）
 
             // 合計系（今日0時〜現在）
             group.enter()
-            self.fetchStat(type: self.stepType, unit: .count(), options: .cumulativeSum, start: todayStart) { v in
+            self.fetchStat(type: self.stepType, unit: .count(), options: .cumulativeSum, start: todayStart, end: measuredAt) { v in
                 defer { group.leave() }
-                self.contextStore.update { c in c.stepCount = v; c.measurementUpdatedAt = (c.measurementUpdatedAt ?? [:]).merging(["step_count": Date()]) { _, new in new } }
+                self.contextStore.updateMeasurement("step_count", at: measuredAt) { $0.stepCount = v }
             }
             group.enter()
-            self.fetchStat(type: self.distanceType, unit: .meter(), options: .cumulativeSum, start: todayStart) { v in
+            self.fetchStat(type: self.distanceType, unit: .meter(), options: .cumulativeSum, start: todayStart, end: measuredAt) { v in
                 defer { group.leave() }
-                self.contextStore.update { c in c.walkingDistanceM = v; c.measurementUpdatedAt = (c.measurementUpdatedAt ?? [:]).merging(["walking_distance_m": Date()]) { _, new in new } }
+                self.contextStore.updateMeasurement("walking_distance_m", at: measuredAt) { $0.walkingDistanceM = v }
             }
             group.enter()
-            self.fetchStat(type: self.flightsType, unit: .count(), options: .cumulativeSum, start: todayStart) { v in
+            self.fetchStat(type: self.flightsType, unit: .count(), options: .cumulativeSum, start: todayStart, end: measuredAt) { v in
                 defer { group.leave() }
-                self.contextStore.update { c in c.flightsClimbed = v; c.measurementUpdatedAt = (c.measurementUpdatedAt ?? [:]).merging(["flights_climbed": Date()]) { _, new in new } }
+                self.contextStore.updateMeasurement("flights_climbed", at: measuredAt) { $0.flightsClimbed = v }
             }
             group.enter()
-            self.fetchStat(type: self.energyType, unit: .kilocalorie(), options: .cumulativeSum, start: todayStart) { v in
+            self.fetchStat(type: self.energyType, unit: .kilocalorie(), options: .cumulativeSum, start: todayStart, end: measuredAt) { v in
                 defer { group.leave() }
-                self.contextStore.update { c in c.activeEnergyKcal = v; c.measurementUpdatedAt = (c.measurementUpdatedAt ?? [:]).merging(["active_energy_kcal": Date()]) { _, new in new } }
+                self.contextStore.updateMeasurement("active_energy_kcal", at: measuredAt) { $0.activeEnergyKcal = v }
             }
 
             // 平均系（直近1時間）
             group.enter()
-            self.fetchStat(type: self.speedType, unit: HKUnit.meter().unitDivided(by: .second()), options: .discreteAverage, start: lastHourStart) { v in
+            self.fetchStat(type: self.speedType, unit: HKUnit.meter().unitDivided(by: .second()), options: .discreteAverage, start: lastHourStart, end: measuredAt) { v in
                 defer { group.leave() }
-                self.contextStore.update { c in c.walkingSpeedMps = v; c.measurementUpdatedAt = (c.measurementUpdatedAt ?? [:]).merging(["walking_speed_mps": Date()]) { _, new in new } }
+                self.contextStore.updateMeasurement("walking_speed_mps", at: measuredAt) { $0.walkingSpeedMps = v }
             }
             group.enter()
-            self.fetchStat(type: self.stepLengthType, unit: .meter(), options: .discreteAverage, start: lastHourStart) { v in
+            self.fetchStat(type: self.stepLengthType, unit: .meter(), options: .discreteAverage, start: lastHourStart, end: measuredAt) { v in
                 defer { group.leave() }
-                self.contextStore.update { c in c.walkingStepLengthM = v; c.measurementUpdatedAt = (c.measurementUpdatedAt ?? [:]).merging(["walking_step_length_m": Date()]) { _, new in new } }
+                self.contextStore.updateMeasurement("walking_step_length_m", at: measuredAt) { $0.walkingStepLengthM = v }
             }
             group.enter()
-            self.fetchStat(type: self.asymmetryType, unit: .percent(), options: .discreteAverage, start: lastHourStart) { v in
+            self.fetchStat(type: self.asymmetryType, unit: .percent(), options: .discreteAverage, start: lastHourStart, end: measuredAt) { v in
                 defer { group.leave() }
-                self.contextStore.update { c in c.walkingAsymmetryPct = v.map { $0 * 100 }; c.measurementUpdatedAt = (c.measurementUpdatedAt ?? [:]).merging(["walking_asymmetry_pct": Date()]) { _, new in new } } // 追加: 0〜1 → %
+                self.contextStore.updateMeasurement("walking_asymmetry_pct", at: measuredAt) { $0.walkingAsymmetryPct = v.map { $0 * 100 } } // 追加: 0〜1 → %
             }
             group.notify(queue: .main, execute: completion)
         }
     }
 
-    /// 変更: start〜現在の統計値を取得し、main で返す（データ無しは nil）。
+    /// 変更: start〜endの統計値を取得し、main で返す（データ無しは nil）。
     /// options が .cumulativeSum なら sumQuantity、.discreteAverage なら averageQuantity を読む。
-    private func fetchStat(type: HKQuantityType, unit: HKUnit, options: HKStatisticsOptions, start: Date, completion: @escaping (Double?) -> Void) {
-        let predicate = HKQuery.predicateForSamples(withStart: start, end: Date(), options: .strictStartDate)
+    private func fetchStat(type: HKQuantityType, unit: HKUnit, options: HKStatisticsOptions, start: Date, end: Date, completion: @escaping (Double?) -> Void) {
+        let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
         let query = HKStatisticsQuery(quantityType: type,
                                       quantitySamplePredicate: predicate,
                                       options: options) { _, stats, error in
@@ -169,13 +170,14 @@ final class ResearchContextCollector {
     }
 
     private func fetchTodayEvents() {
-        let start = ResearchClock.calendar.startOfDay(for: Date())
+        let measuredAt = Date()
+        let start = ResearchClock.calendar.startOfDay(for: measuredAt)
         let end = ResearchClock.calendar.date(byAdding: .day, value: 1, to: start)!
         let predicate = eventStore.predicateForEvents(withStart: start, end: end, calendars: nil)
         let events = eventStore.events(matching: predicate).map {
             ResearchCalendarEvent(title: $0.title ?? "", start: $0.startDate, end: $0.endDate)
         }
         NSLog("[MFK-Research] Calendar events today=\(events.count)") // 追加: デバッグ
-        contextStore.update { c in c.calendarEvents = events; c.measurementUpdatedAt = (c.measurementUpdatedAt ?? [:]).merging(["calendar_events": Date()]) { _, new in new } }
+        contextStore.updateMeasurement("calendar_events", at: measuredAt) { $0.calendarEvents = events }
     }
 }

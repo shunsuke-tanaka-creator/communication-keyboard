@@ -176,9 +176,26 @@ public final class ResearchContextStore {
     public func update(_ change: (inout ResearchDeviceContext) -> Void) {
         var context = load() ?? ResearchDeviceContext()
         change(&context)
+        save(context)
+    }
+
+    private func save(_ value: ResearchDeviceContext) {
+        var context = value
         context.updatedAt = Date()
         guard let data = try? NarrativeJSON.encoder.encode(context) else { return }
         defaults?.set(data, forKey: Self.contextKey)
+    }
+
+    /// Save the query cutoff, even when the callback arrives after midnight.
+    /// HealthKit completions and calendar refreshes are serialized on the main queue.
+    public func updateMeasurement(_ key: String, at cutoff: Date,
+                                  _ change: (inout ResearchDeviceContext) -> Void) {
+        var context = load() ?? ResearchDeviceContext()
+        if let previous = context.measurementUpdatedAt?[key], previous > cutoff { return }
+        change(&context)
+        if context.measurementUpdatedAt == nil { context.measurementUpdatedAt = [:] }
+        context.measurementUpdatedAt?[key] = cutoff
+        save(context)
     }
 
     /// 追加: センサーイベントの最新値を Context に反映する（door_open / living_presence / temperature）。
