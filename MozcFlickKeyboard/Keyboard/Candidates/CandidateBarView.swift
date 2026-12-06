@@ -65,6 +65,15 @@ final class CandidateBarView: UIView {
         collectionView.dataSource = self
         collectionView.delegate = self
         collectionView.register(CandidateCell.self, forCellWithReuseIdentifier: CandidateCell.reuseID)
+        // iOS 26以降、UIScrollViewのスクロール端エフェクト（ぼかし）が
+        // 高さ44ptの候補バー全体を覆い、候補が読めなくなるため無効化する。
+        if #available(iOS 26.0, *) {
+            collectionView.topEdgeEffect.isHidden = true
+            collectionView.bottomEdgeEffect.isHidden = true
+            collectionView.leftEdgeEffect.isHidden = true
+            collectionView.rightEdgeEffect.isHidden = true
+        }
+
 
         expandButton.addTarget(self, action: #selector(handleExpand), for: .touchUpInside)
 
