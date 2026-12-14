@@ -65,15 +65,7 @@ final class CandidateBarView: UIView {
         collectionView.dataSource = self
         collectionView.delegate = self
         collectionView.register(CandidateCell.self, forCellWithReuseIdentifier: CandidateCell.reuseID)
-        // iOS 26以降、UIScrollViewのスクロール端エフェクト（ぼかし）が
-        // 高さ44ptの候補バー全体を覆い、候補が読めなくなるため無効化する。
-        if #available(iOS 26.0, *) {
-            collectionView.topEdgeEffect.isHidden = true
-            collectionView.bottomEdgeEffect.isHidden = true
-            collectionView.leftEdgeEffect.isHidden = true
-            collectionView.rightEdgeEffect.isHidden = true
-        }
-
+        collectionView.hideKeyboardScrollEdges()
 
         expandButton.addTarget(self, action: #selector(handleExpand), for: .touchUpInside)
 
@@ -194,5 +186,20 @@ final class CandidateCell: UICollectionViewCell {
         self.isCandidateFocused = focused
         updateAppearance()
         accessibilityLabel = text // VoiceOver
+    }
+}
+
+// Older Xcode versions don't include UIScrollEdgeEffect in their iOS SDK.
+// On iOS 26 keep the edge blur from swallowing the entire suggestion strip.
+extension UIScrollView {
+    func hideKeyboardScrollEdges() {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            topEdgeEffect.isHidden = true
+            bottomEdgeEffect.isHidden = true
+            leftEdgeEffect.isHidden = true
+            rightEdgeEffect.isHidden = true
+        }
+        #endif
     }
 }
