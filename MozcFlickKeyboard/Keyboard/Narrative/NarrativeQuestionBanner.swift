@@ -168,8 +168,8 @@ final class NarrativeQuestionBanner: UIView {
         freeTextStack.translatesAutoresizingMaskIntoConstraints = false
         freeTextStack.isHidden = true
         addSubview(freeTextStack)
-        commitButton.addTarget(self, action: #selector(commitTapped), for: .touchUpInside)
-        cancelButton.addTarget(self, action: #selector(cancelTapped), for: .touchUpInside)
+        commitButton.addAction(UIAction { [weak self] _ in self?.onFreeTextCommit?() }, for: .touchUpInside)
+        cancelButton.addAction(UIAction { [weak self] _ in self?.onFreeTextCancel?() }, for: .touchUpInside)
 
         // A hidden UIStackView child receives a required width of zero.
         let badgeWidth = previewBadge.widthAnchor.constraint(greaterThanOrEqualToConstant: 76)
@@ -370,15 +370,4 @@ final class NarrativeQuestionBanner: UIView {
         }
     }
 
-    // MARK: - アクション（自由記述）
-
-    /// 追加:「決定」→ 選択済み value（あれば）+ 下書きを親へ通知する経路。実データ確定は controller 側で行う。
-    @objc private func commitTapped() {
-        onFreeTextCommit?() // 追加: controller が researchDraft を読んで保存する
-    }
-
-    /// 追加:「キャンセル」→ 研究入力モードを抜ける通知。
-    @objc private func cancelTapped() {
-        onFreeTextCancel?()
-    }
 }

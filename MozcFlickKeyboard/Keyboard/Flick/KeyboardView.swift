@@ -330,7 +330,7 @@ final class KeyboardView: UIView {
         let gridMinimum = rootStack.heightAnchor.constraint(greaterThanOrEqualToConstant: 4 * 44)
         gridMinimum.priority = UILayoutPriority(900)
 
-        checkButton.addTarget(self, action: #selector(checkButtonTapped), for: .touchUpInside) // 追加
+        checkButton.addAction(UIAction { [weak self] _ in self?.onCheck?() }, for: .touchUpInside)
 
         // 追加: バナーのコールバックを透過プロパティへ中継する（proxy へは一切繋がない）。
         questionBanner.onSelectOption = { [weak self] option in self?.onQuestionOption?(option) }
@@ -554,11 +554,6 @@ final class KeyboardView: UIView {
         checkButton.isHidden = true
     }
 
-    /// 追加: チェックボタン押下。
-    @objc private func checkButtonTapped() {
-        onCheck?()
-    }
-
     func showQuestion(_ pending: PendingQuestion, isPreview: Bool = false) {
         questionBanner.showQuestion(pending, isPreview: isPreview)
         showSurface(.fullScreen)
@@ -625,6 +620,9 @@ final class KeyboardView: UIView {
             updateKeyLabels()
         }
         onRequiredExtraHeightChanged?(next == .typing ? 0 : Self.bannerVisibleHeight)
+        // Full-screen and draft have the same outer height. Invalidate the
+        // container even when the host has no resize to trigger a layout pass.
+        setNeedsLayout()
     }
 
     // MARK: - キー構築（データ駆動）
@@ -712,6 +710,9 @@ final class KeyboardView: UIView {
             if indented { addHalfKey(to: rowStack) }
         }
         updateKeyLabels()
+        // The globe and field shortcuts can change without a bounds change.
+        // Ask the owner of the grid anchors to reflow the replacement rows.
+        setNeedsLayout()
     }
 
     private func addHalfKey(to row: UIStackView) {

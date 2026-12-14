@@ -6,18 +6,6 @@ import MozcFlickShared
 /// the proxy and remote data. No photos, real input, or live user state here.
 @MainActor
 final class KeyboardOverlayRegressionTests: XCTestCase {
-    private func keyboard(width: CGFloat = 320, height: CGFloat = 290) -> KeyboardView {
-        let view = KeyboardView()
-        view.translatesAutoresizingMaskIntoConstraints = true
-        view.frame = CGRect(x: 0, y: 0, width: width, height: height)
-        view.applySettings(toggleInput: true, flickOnly: true, haptics: false)
-        view.onRequiredExtraHeightChanged = { [weak view] extra in
-            view?.frame.size.height = height + extra
-        }
-        view.layoutIfNeeded()
-        return view
-    }
-
     private func visible<T: UIView>(_ type: T.Type, in root: UIView) -> [T] {
         guard !root.isHidden && root.alpha > 0 else { return [] }
         var result = [T]()
@@ -57,20 +45,22 @@ final class KeyboardOverlayRegressionTests: XCTestCase {
     }
 
     func testCandidateRowsPreserveIDsAndStaleIndicesAreIgnoredAfterClear() throws {
-        let view = keyboard()
+        let host = KeyboardViewTestHost()
+        defer { host.close() }
+        let view = host.keyboard
         let spy = OverlayActionSpy()
         view.actionDelegate = spy
         view.update(with: result(count: 1))
         XCTAssertNil(button("候補一覧を開く", in: view.candidateBar))
         view.update(with: result(count: 16))
-        view.layoutIfNeeded()
+        host.layout()
         let bar = try XCTUnwrap(visible(UICollectionView.self, in: view.candidateBar).first)
         XCTAssertEqual(bar.numberOfItems(inSection: 0), 16)
         bar.delegate?.collectionView?(bar, didSelectItemAt: IndexPath(item: 2, section: 0))
         XCTAssertEqual(spy.events, ["select:fixture:2"])
 
         try tap("候補一覧を開く", in: view.candidateBar)
-        view.layoutIfNeeded()
+        host.layout()
         XCTAssertNotNil(button("候補一覧を閉じる", in: view.candidateBar))
         let list = try XCTUnwrap(visible(UICollectionView.self, in: view.candidateList).first)
         XCTAssertEqual(list.numberOfItems(inSection: 0), 16)
@@ -98,7 +88,9 @@ final class KeyboardOverlayRegressionTests: XCTestCase {
     }
 
     func testModeChangesRotationAndGlobeDoNotDuplicateInput() throws {
-        let view = keyboard()
+        let host = KeyboardViewTestHost()
+        defer { host.close() }
+        let view = host.keyboard
         let spy = OverlayActionSpy()
         view.actionDelegate = spy
         view.onInputModeList = { _, _ in XCTFail("VoiceOver activation is not a touch event") }
@@ -109,8 +101,7 @@ final class KeyboardOverlayRegressionTests: XCTestCase {
                 view.setInputMode(mode)
                 for size in [CGSize(width: 320, height: 290), CGSize(width: 667, height: 250),
                              CGSize(width: 390, height: 290)] {
-                    view.frame.size = size
-                    view.layoutIfNeeded()
+                    host.resize(to: size)
                     let keys = visible(FlickKeyButton.self, in: view)
                     let context = "\(mode) \(size) \(style.rawValue)"
                     XCTAssertFalse(keys.isEmpty, context)
@@ -138,14 +129,16 @@ final class KeyboardOverlayRegressionTests: XCTestCase {
     }
 
     func testPreviewDoesNotOfferFreeInputAndStepChangesReplaceOptions() throws {
-        let view = keyboard()
+        let host = KeyboardViewTestHost()
+        defer { host.close() }
+        let view = host.keyboard
         let banner = view.questionBanner
         var events = [String]()
         view.onQuestionOption = { events.append($0.value) }
         view.onQuestionSnooze = { events.append("snooze") }
         view.onFreeTextStart = { events.append("draft") }
         view.showQuestion(question(), isPreview: true)
-        view.layoutIfNeeded()
+        host.layout()
         XCTAssertTrue(visible(UILabel.self, in: banner).contains { $0.text == "プレビュー" })
         XCTAssertNil(button("自由入力", in: banner))
         try tap("合成回答B", in: banner)
@@ -165,7 +158,9 @@ final class KeyboardOverlayRegressionTests: XCTestCase {
 
     func testFreeTextCancelAndCommitRestoreTheOriginalKeyboardFrame() throws {
         for height: CGFloat in [290, 250] {
-            let view = keyboard(height: height)
+            let host = KeyboardViewTestHost(height: height)
+            defer { host.close() }
+            let view = host.keyboard
             let spy = OverlayActionSpy()
             view.actionDelegate = spy
             let banner = view.questionBanner
@@ -180,7 +175,8 @@ final class KeyboardOverlayRegressionTests: XCTestCase {
             view.update(with: result())
             view.setCandidateListVisible(true)
             view.showQuestion(question())
-            view.layoutIfNeeded()
+            host.layout()
+            XCTAssertEqual(view.bounds.height, height + KeyboardView.bannerVisibleHeight, accuracy: 0.5)
             XCTAssertTrue(view.candidateList.isHidden)
             XCTAssertTrue(view.candidateBar.isHidden)
             XCTAssertTrue(visible(FlickKeyButton.self, in: view).isEmpty)
@@ -191,7 +187,8 @@ final class KeyboardOverlayRegressionTests: XCTestCase {
                 view.setResearchFreeTextMode(true)
                 let draft = String(repeating: "仮の下書き", count: 20)
                 view.setResearchDraft(draft)
-                view.layoutIfNeeded()
+                host.layout()
+                XCTAssertEqual(view.bounds.height, height + KeyboardView.bannerVisibleHeight, accuracy: 0.5)
                 XCTAssertEqual(banner.bounds.height, KeyboardView.bannerVisibleHeight, accuracy: 0.5)
                 XCTAssertFalse(visible(FlickKeyButton.self, in: view).isEmpty)
                 XCTAssertTrue(visible(UILabel.self, in: banner).contains { $0.text == draft })
@@ -202,15 +199,16 @@ final class KeyboardOverlayRegressionTests: XCTestCase {
                     XCTAssertTrue(banner.bounds.insetBy(dx: -0.5, dy: -0.5).contains(rect))
                 }
                 try tap(action, in: banner)
+                XCTAssertEqual(events.last, action == "キャンセル" ? "cancel" : "commit")
                 if action == "キャンセル" {
                     view.setResearchFreeTextMode(false)
-                    view.layoutIfNeeded()
+                    host.layout()
                     XCTAssertTrue(view.candidateBar.isHidden)
                     XCTAssertTrue(visible(FlickKeyButton.self, in: view).isEmpty)
                 }
             }
             view.hideQuestion()
-            view.layoutIfNeeded()
+            host.layout()
             XCTAssertEqual(events, ["start", "cancel", "start", "commit"])
             XCTAssertTrue(spy.events.isEmpty, "Banner controls must not issue keyboard actions")
             XCTAssertTrue(banner.isHidden)
@@ -222,7 +220,9 @@ final class KeyboardOverlayRegressionTests: XCTestCase {
     }
 
     func testCheckMenuManualEventsAndInfoDispatchWithoutKeyboardActions() throws {
-        let view = keyboard(width: 320, height: 250)
+        let host = KeyboardViewTestHost(width: 320, height: 250)
+        defer { host.close() }
+        let view = host.keyboard
         view.overrideUserInterfaceStyle = .dark
         let spy = OverlayActionSpy()
         view.actionDelegate = spy
@@ -235,9 +235,12 @@ final class KeyboardOverlayRegressionTests: XCTestCase {
         view.onInfoClose = { events.append("close") }
         XCTAssertNil(button("チェック", in: view))
         view.setCheckPrompt("合成した確認メッセージ")
+        host.layout()
         try tap("チェック", in: view)
+        XCTAssertEqual(events, ["check"])
         view.clearCheckPrompt()
         view.setInfoText("予定のテスト")
+        host.layout()
         XCTAssertNil(button("チェック", in: view))
         let tools = try XCTUnwrap(button("記録・情報", in: view))
         XCTAssertTrue(tools.showsMenuAsPrimaryAction)
@@ -250,14 +253,14 @@ final class KeyboardOverlayRegressionTests: XCTestCase {
             trigger.sendActions(for: .touchUpInside)
         }
         view.showManualEventPicker()
-        view.layoutIfNeeded()
+        host.layout()
         for event in ManualEvent.allCases {
             try tap(event.displayName, in: banner)
         }
         view.hideQuestion()
         let summary = (1...7).map { "テスト項目\($0)：--" }.joined(separator: "\n")
         view.showInfo(text: summary)
-        view.layoutIfNeeded()
+        host.layout()
         try tap("閉じる", in: banner)
         view.hideQuestion()
         XCTAssertEqual(events, ["check", "record", "info"] + ManualEvent.allCases.map(\.rawValue) + ["close"])

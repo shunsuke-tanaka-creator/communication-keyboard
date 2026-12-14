@@ -30,7 +30,8 @@ final class KeyboardRenderingTests: XCTestCase {
             keyboard.update(with: Self.kanaResult)
             keyboard.setCandidateListVisible(true)
         }
-        render("research-draft", width: 320, height: 350, style: .light) { keyboard in
+        render("research-draft", width: 320, height: 350, style: .light,
+               extraHeight: KeyboardView.bannerVisibleHeight) { keyboard in
             keyboard.setResearchFreeTextMode(true)
             keyboard.setResearchDraft("テスト用の下書き")
         }
@@ -44,27 +45,17 @@ final class KeyboardRenderingTests: XCTestCase {
     }
 
     private func render(_ name: String, width: CGFloat, height: CGFloat,
-                        style: UIUserInterfaceStyle, configure: (KeyboardView) -> Void) {
-        let frame = CGRect(x: 0, y: 0, width: width, height: height)
-        let keyboard = KeyboardView()
-        keyboard.translatesAutoresizingMaskIntoConstraints = true
+                        style: UIUserInterfaceStyle, extraHeight: CGFloat = 0,
+                        configure: (KeyboardView) -> Void) {
+        let host = KeyboardViewTestHost(width: width, height: height - extraHeight)
+        defer { host.close() }
+        let keyboard = host.keyboard
         keyboard.overrideUserInterfaceStyle = style
-        keyboard.frame = frame
-        keyboard.hapticsEnabled = false
-        keyboard.layoutIfNeeded()
         configure(keyboard)
-        keyboard.layoutIfNeeded()
-        XCTAssertEqual(keyboard.bounds.size, frame.size)
+        host.layout()
+        XCTAssertEqual(keyboard.bounds.size, CGSize(width: width, height: height))
         XCTAssertFalse(keyboard.candidateBar.hasAmbiguousLayout)
         XCTAssertFalse(keyboard.candidateList.hasAmbiguousLayout)
-
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 2
-        let renderer = UIGraphicsImageRenderer(size: frame.size, format: format)
-        let image = renderer.image { keyboard.layer.render(in: $0.cgContext) }
-        let attachment = XCTAttachment(image: image, quality: .original)
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        add(host.attachment(named: name))
     }
 }
