@@ -2,12 +2,12 @@
 // MozcFlickKeyboard — 追加: 「お天気分」micro-diary の質問／手動イベントを候補バー上部に出すバナー View。
 //
 // 責務:
-//  - PendingQuestion を受けて質問文ラベル + 選択肢ボタン（横スクロール）+「あとで」+「自由入力」を表示する。
+//  - PendingQuestion を受けて質問文ラベル + 選択肢ボタン（縦スクロール）+「あとで」+「自由入力」を表示する。
 //  - 自由記述モードでは researchDraft の表示 +「決定」/「キャンセル」を出す（textDocumentProxy には一切触れない）。
 //  - infoBar「記録」から呼ばれる手動イベントモードでは ManualEvent.allCases のボタンを出す。
 //  - 操作はすべてクロージャで KeyboardView 経由 KeyboardViewController へ通知する（proxy への配線を構造的に持たない）。
 //
-// 高さ制御: このバナー自身は高さを持たず、親（KeyboardView）が bannerHeightConstraint を 0/64 で切り替える。
+// 高さ制御: このバナー自身は高さを持たず、親（KeyboardView）が非表示・全面・下書きの高さを切り替える。
 
 import UIKit // 追加: UIKit の View を構成する
 import MozcFlickShared // 追加: PendingQuestion / QuestionOption / ManualEvent など共有型を使う
@@ -32,11 +32,6 @@ final class NarrativeQuestionBanner: UIView {
     /// 追加: Info ページの「閉じる」がタップされた。
     var onInfoClose: (() -> Void)?
 
-    // MARK: - 内部状態
-
-    /// 追加: いま表示中の質問（自由入力の「決定」で参照する）。
-    private var currentPending: PendingQuestion?
-
     // MARK: - サブビュー（質問モード）
 
     /// 追加: 質問文の左に出す見出しアイコン（「お天気分」らしく天気マークを大きく出す）。
@@ -44,18 +39,23 @@ final class NarrativeQuestionBanner: UIView {
         let v = UIImageView()
         v.contentMode = .scaleAspectFit
         v.tintColor = KeyboardAppearance.accent
-        v.setContentHuggingPriority(.required, for: .horizontal)
         return v
     }()
 
-    /// 変更: 質問文ラベル。フル画面表示になったので大きめの文字にする。
     private let promptLabel: UILabel = {
         let l = UILabel()
-        l.font = .systemFont(ofSize: 18, weight: .semibold) // 変更: 12 → 18pt（フル画面用）
+        l.font = .preferredFont(forTextStyle: .headline)
+        l.adjustsFontForContentSizeCategory = true
         l.textColor = KeyboardAppearance.ink
-        l.numberOfLines = 2
+        l.numberOfLines = 0
+        l.accessibilityTraits = .header
+        l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return l
     }()
+
+    /// Manual record and information panels can always be left without
+    /// choosing a response. For actual questions, use the existing snooze policy.
+    private let dismissButton = UIButton(type: .system)
 
     /// 追加: read-only 候補を実質問と取り違えないための表示。
     private let previewBadge: UILabel = {
@@ -63,7 +63,7 @@ final class NarrativeQuestionBanner: UIView {
         l.text = "プレビュー"
         l.font = .systemFont(ofSize: 12, weight: .bold)
         l.textColor = .white
-        l.backgroundColor = KeyboardAppearance.accent
+        l.backgroundColor = KeyboardAppearance.accentFill
         l.textAlignment = .center
         l.layer.cornerRadius = 8
         l.layer.masksToBounds = true
@@ -73,7 +73,7 @@ final class NarrativeQuestionBanner: UIView {
 
     /// 追加: 見出しアイコン + 質問文を横に並べるスタック。
     private lazy var headerStack: UIStackView = {
-        let s = UIStackView(arrangedSubviews: [headerIcon, previewBadge, promptLabel])
+        let s = UIStackView(arrangedSubviews: [headerIcon, previewBadge, promptLabel, dismissButton])
         s.axis = .horizontal
         s.spacing = 10
         s.alignment = .center
@@ -84,7 +84,9 @@ final class NarrativeQuestionBanner: UIView {
     private let optionsScroll: UIScrollView = {
         let s = UIScrollView()
         s.showsHorizontalScrollIndicator = false
-        s.showsVerticalScrollIndicator = false // 追加: 縦スクロールのインジケータも隠す
+        s.showsVerticalScrollIndicator = true
+        s.contentInsetAdjustmentBehavior = .never
+        s.hideKeyboardScrollEdges()
         return s
     }()
 
@@ -93,37 +95,27 @@ final class NarrativeQuestionBanner: UIView {
         let s = UIStackView()
         s.axis = .vertical // 変更: horizontal → vertical（フル画面で大きなボタンを縦に並べる）
         s.spacing = 6 // コンパクトな画面でも選択肢の余白を揃える
-        s.alignment = .fill // 変更: center → fill（ボタンを横幅いっぱいに広げる）
+        s.alignment = .fill
+        s.isLayoutMarginsRelativeArrangement = true
+        s.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 12, bottom: 12, trailing: 12)
         return s
     }()
 
     // MARK: - サブビュー（自由記述モード）
 
-    /// 変更: 現在の researchDraft を表示するラベル。フル画面なので大きめ。
     private let draftLabel: UILabel = {
         let l = UILabel()
-        l.font = .systemFont(ofSize: 17, weight: .regular) // 変更: 12 → 17pt
+        l.font = UIFontMetrics(forTextStyle: .body).scaledFont(
+            for: .systemFont(ofSize: 17), maximumPointSize: 21)
+        l.adjustsFontForContentSizeCategory = true
+        l.lineBreakMode = .byTruncatingHead
         l.textColor = KeyboardAppearance.ink
-        l.numberOfLines = 1
-        l.text = ""
+        l.accessibilityHint = "回答の下書き"
         return l
     }()
 
-    /// 変更: 自由記述の「決定」ボタン。フル画面なので大きめ。
-    private let commitButton: UIButton = {
-        let b = UIButton(type: .system)
-        b.setTitle("決定", for: .normal)
-        b.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold) // 変更: 12 → 17pt
-        return b
-    }()
-
-    /// 変更: 自由記述の「キャンセル」ボタン。フル画面なので大きめ。
-    private let cancelButton: UIButton = {
-        let b = UIButton(type: .system)
-        b.setTitle("キャンセル", for: .normal)
-        b.titleLabel?.font = .systemFont(ofSize: 17, weight: .regular) // 変更: 12 → 17pt
-        return b
-    }()
+    private let commitButton = UIButton(type: .system)
+    private let cancelButton = UIButton(type: .system)
 
     /// 追加: 自由記述モードの横スタック（ラベル + 決定 + キャンセル）。
     private lazy var freeTextStack: UIStackView = {
@@ -148,150 +140,146 @@ final class NarrativeQuestionBanner: UIView {
         translatesAutoresizingMaskIntoConstraints = false // 追加: AutoLayout 管理
         backgroundColor = KeyboardAppearance.surface
         tintColor = KeyboardAppearance.accent
-        layer.cornerRadius = 16
-        layer.cornerCurve = .continuous
         KeyboardAppearance.styleButton(commitButton, title: "決定", prominent: true, compact: true)
         KeyboardAppearance.styleButton(cancelButton, title: "キャンセル", compact: true)
         draftLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         draftLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         for button in [commitButton, cancelButton] {
             button.setContentHuggingPriority(.required, for: .horizontal)
-            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+            button.setContentCompressionResistancePriority(UILayoutPriority(999), for: .horizontal)
+            button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         }
+        dismissButton.isHidden = true
+        dismissButton.setContentHuggingPriority(.required, for: .horizontal)
+        dismissButton.setContentCompressionResistancePriority(UILayoutPriority(999), for: .horizontal)
+        dismissButton.addAction(UIAction { [weak self] _ in self?.onInfoClose?() }, for: .touchUpInside)
 
-        // 追加: 見出し（天気アイコン + 質問文）を配置。
-        headerStack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(headerStack)
-
-        // 追加: 見出しアイコンのサイズを固定（フル画面表示なので大きめの天気マーク）。
-        headerIcon.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            headerIcon.widthAnchor.constraint(equalToConstant: 28),
-            headerIcon.heightAnchor.constraint(equalToConstant: 28),
-            previewBadge.widthAnchor.constraint(greaterThanOrEqualToConstant: 72),
-            previewBadge.heightAnchor.constraint(equalToConstant: 24),
-        ])
-
-        // 追加: 選択肢 ScrollView と内部 Stack を配置。
+        // Put the entire heading in the scrollable content. A seven-line
+        // activity summary or a long question can no longer push the buttons
+        // out of the available area, even at accessibility text sizes.
         optionsScroll.translatesAutoresizingMaskIntoConstraints = false
         optionsStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(optionsScroll)
         optionsScroll.addSubview(optionsStack)
+        optionsStack.addArrangedSubview(headerStack)
+        optionsStack.setCustomSpacing(10, after: headerStack)
 
-        // 追加: 自由記述モードの Stack を配置（既定は非表示）。
         freeTextStack.translatesAutoresizingMaskIntoConstraints = false
         freeTextStack.isHidden = true
         addSubview(freeTextStack)
+        commitButton.addAction(UIAction { [weak self] _ in self?.onFreeTextCommit?() }, for: .touchUpInside)
+        cancelButton.addAction(UIAction { [weak self] _ in self?.onFreeTextCancel?() }, for: .touchUpInside)
 
-        // 追加: ボタンのアクションを配線（すべてクロージャ経由・proxy へは繋がない）。
-        commitButton.addTarget(self, action: #selector(commitTapped), for: .touchUpInside)
-        cancelButton.addTarget(self, action: #selector(cancelTapped), for: .touchUpInside)
-
+        // A hidden UIStackView child receives a required width of zero.
+        let badgeWidth = previewBadge.widthAnchor.constraint(greaterThanOrEqualToConstant: 76)
+        badgeWidth.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
-            // 変更: 見出し（天気アイコン + 質問文）を上部に固定。フル画面なので余白を広く。
-            headerStack.topAnchor.constraint(equalTo: topAnchor, constant: 12),
-            headerStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            headerStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-
-            // 変更: 選択肢 ScrollView は見出しの下・バナー下端まで。
-            optionsScroll.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 12),
-            optionsScroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            optionsScroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-            { let c = optionsScroll.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12); c.priority = .defaultHigh; return c }(), // 変更: バナー高さ0時の制約衝突警告を避けるため優先度を下げる
-
-            // 変更: 内部 Stack を contentLayoutGuide にピン留めし、幅を frameLayoutGuide に合わせて縦スクロールにする。
+            headerIcon.widthAnchor.constraint(equalToConstant: 26),
+            headerIcon.heightAnchor.constraint(equalToConstant: 26),
+            badgeWidth,
+            previewBadge.heightAnchor.constraint(equalToConstant: 24),
+            dismissButton.heightAnchor.constraint(equalToConstant: 44),
+            optionsScroll.topAnchor.constraint(equalTo: topAnchor),
+            optionsScroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+            optionsScroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+            optionsScroll.bottomAnchor.constraint(equalTo: bottomAnchor),
             optionsStack.leadingAnchor.constraint(equalTo: optionsScroll.contentLayoutGuide.leadingAnchor),
             optionsStack.trailingAnchor.constraint(equalTo: optionsScroll.contentLayoutGuide.trailingAnchor),
             optionsStack.topAnchor.constraint(equalTo: optionsScroll.contentLayoutGuide.topAnchor),
             optionsStack.bottomAnchor.constraint(equalTo: optionsScroll.contentLayoutGuide.bottomAnchor),
-            optionsStack.widthAnchor.constraint(equalTo: optionsScroll.frameLayoutGuide.widthAnchor), // 変更: height→width（縦スクロール）
-
-            // 追加: 自由記述 Stack はバナー全体を覆う。
-            freeTextStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            freeTextStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            optionsStack.widthAnchor.constraint(equalTo: optionsScroll.frameLayoutGuide.widthAnchor),
+            freeTextStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            freeTextStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             freeTextStack.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
 
     // MARK: - 公開 API
 
-    /// 追加: 質問を表示する（選択肢ボタン群を作り直す）。
     func showQuestion(_ pending: PendingQuestion, isPreview: Bool = false) {
-        currentPending = pending // 追加: 自由入力の「決定」で参照するため保持
-        setFreeTextMode(false) // 追加: 質問表示時は必ず選択肢モードから始める
-        previewBadge.isHidden = !isPreview // 追加: プレビュー候補を明示
-        promptLabel.text = pending.prompt // 追加: 質問文を表示
-        headerIcon.image = UIImage(systemName: headerIconName(for: pending.kind)) // 追加: 質問種別に応じた天気マーク
-        // 追加: プレビューの自由入力はセッション記録へ影響し得るため、選択肢のローカル確認だけに限定する。
+        setFreeTextMode(false)
+        previewBadge.isHidden = !isPreview
+        dismissButton.isHidden = true
+        promptLabel.text = pending.prompt
+        headerIcon.image = UIImage(systemName: headerIconName(for: pending.kind))
         rebuildOptionButtons(options: pending.options, allowFreeText: pending.allowFreeText && !isPreview,
-                             showSnooze: true, manual: false)
+                             showSnooze: true)
     }
 
-    /// 追加: 同じ質問のまま、質問文と選択肢だけを差し替える（活動2段階・夜5尺度の画面切り替え用）。
     func showOptions(prompt: String, options: [QuestionOption], allowFreeText: Bool, showSnooze: Bool) {
-        setFreeTextMode(false) // 追加: 選択肢モードで表示
-        promptLabel.text = prompt // 追加: 段階ごとの質問文
-        rebuildOptionButtons(options: options, allowFreeText: allowFreeText, showSnooze: showSnooze, manual: false) // 追加: 選択肢を再構築
+        setFreeTextMode(false)
+        dismissButton.isHidden = true
+        promptLabel.text = prompt
+        rebuildOptionButtons(options: options, allowFreeText: allowFreeText && previewBadge.isHidden,
+                             showSnooze: showSnooze)
     }
 
-    /// 追加: 手動イベント4ボタンを表示する（infoBar「記録」から）。
     func showManualEvents() {
-        currentPending = nil // 追加: 質問ではないので保持なし
-        setFreeTextMode(false) // 追加: 選択肢モード表示
-        promptLabel.text = "記録する行動を選んでください" // 追加: 手動イベントの見出し
-        headerIcon.image = UIImage(systemName: "square.and.pencil") // 追加: 手動記録は記録アイコン
-        rebuildManualButtons() // 追加: ManualEvent ボタンを構築
+        setFreeTextMode(false)
+        previewBadge.isHidden = true
+        promptLabel.text = "記録する行動を選んでください"
+        headerIcon.image = UIImage(systemName: "square.and.pencil")
+        KeyboardAppearance.styleButton(dismissButton, title: "キャンセル", compact: true)
+        dismissButton.isHidden = false
+        rebuildManualButtons()
     }
 
-    /// 追加: Info ページ（HealthKit の活動量サマリー）を表示する。閉じるボタンだけ出す。
     func showInfo(text: String) {
-        currentPending = nil // 追加: 質問ではないので保持なし
-        setFreeTextMode(false) // 追加: 選択肢モード表示
-        promptLabel.numberOfLines = 0 // 追加: 複数行の活動サマリーを全部出す
-        promptLabel.text = text // 追加: 7項目の文字列
-        headerIcon.image = UIImage(systemName: "figure.walk") // 追加: 活動量アイコン
-        clearOptionButtons() // 追加: 既存ボタンを撤去
-        let close = makeButton(title: "閉じる", iconName: "xmark") // 追加: 閉じるボタンだけ
-        close.addAction(UIAction { [weak self] _ in self?.onInfoClose?() }, for: .touchUpInside)
-        optionsStack.addArrangedSubview(close)
+        setFreeTextMode(false)
+        previewBadge.isHidden = true
+        promptLabel.text = "活動情報"
+        headerIcon.image = UIImage(systemName: "figure.walk")
+        KeyboardAppearance.styleButton(dismissButton, title: "閉じる", compact: true)
+        dismissButton.isHidden = false
+        clearOptionButtons()
+
+        let summary = UILabel()
+        summary.text = text
+        summary.font = .preferredFont(forTextStyle: .body)
+        summary.adjustsFontForContentSizeCategory = true
+        summary.numberOfLines = 0
+        summary.lineBreakMode = .byCharWrapping
+        summary.textColor = KeyboardAppearance.ink
+        optionsStack.addArrangedSubview(summary)
     }
 
-    /// 追加: 自由記述モードの ON/OFF を切り替える（選択肢 UI と自由記述 UI の表示を入れ替える）。
     func setFreeTextMode(_ on: Bool) {
-        headerStack.isHidden = on // 変更: 自由記述中は見出し（アイコン+質問文）を隠して省スペース化
-        optionsScroll.isHidden = on // 追加: 選択肢を隠す
-        freeTextStack.isHidden = !on // 追加: 自由記述 UI を出す
+        optionsScroll.isHidden = on
+        freeTextStack.isHidden = !on
+        if !on {
+            draftLabel.text = nil
+            draftLabel.accessibilityLabel = nil
+        }
     }
 
-    /// 追加: 自由記述中の下書きテキストを更新表示する（proxy には出さない）。
     func updateFreeTextDraft(_ text: String) {
-        draftLabel.text = text.isEmpty ? "（入力してください）" : text // 追加: 空なら誘導文
+        // Keep the most recently typed end visible; the stored text is unchanged.
+        draftLabel.textColor = text.isEmpty ? KeyboardAppearance.secondaryInk : KeyboardAppearance.ink
+        draftLabel.text = text.isEmpty ? "入力してください" : text.replacingOccurrences(of: "\n", with: "↵")
+        draftLabel.accessibilityLabel = text.isEmpty ? "入力してください" : text
     }
 
-    /// 追加: 表示内容を全消去する（バナー非表示時に呼ぶ）。
     func clear() {
-        currentPending = nil // 追加: 保持解除
-        promptLabel.text = "" // 追加: 文言消去
-        promptLabel.numberOfLines = 2 // 追加: Info で 0 にした行数を質問用（2行）へ戻す
-        headerIcon.image = nil // 追加: 見出しの天気マークも消す
-        previewBadge.isHidden = true // 追加: プレビュー表示を戻す
-        draftLabel.text = "" // 追加: 下書き消去
-        setFreeTextMode(false) // 追加: 選択肢モードへ戻す
-        clearOptionButtons() // 追加: 動的ボタンを撤去
+        promptLabel.text = nil
+        headerIcon.image = nil
+        previewBadge.isHidden = true
+        dismissButton.isHidden = true
+        setFreeTextMode(false)
+        clearOptionButtons()
     }
 
     // MARK: - ボタン構築（動的）
 
-    /// 追加: optionsStack の中身を全撤去する。
     private func clearOptionButtons() {
-        for v in optionsStack.arrangedSubviews {
-            optionsStack.removeArrangedSubview(v)
-            v.removeFromSuperview()
+        for view in optionsStack.arrangedSubviews where view !== headerStack {
+            view.removeFromSuperview()
         }
+        optionsScroll.setContentOffset(.zero, animated: false)
     }
 
     /// 追加: 選択肢ボタン群 +「あとで」+（許可時）「自由入力」を作る。
-    private func rebuildOptionButtons(options: [QuestionOption], allowFreeText: Bool, showSnooze: Bool, manual: Bool) {
+    private func rebuildOptionButtons(options: [QuestionOption], allowFreeText: Bool, showSnooze: Bool) {
         clearOptionButtons() // 追加: 既存を撤去
         for option in options { // 追加: 選択肢ごとにボタンを作る
             // 追加: 気分・評価の選択肢なら天気マークを添える（「お天気分」の気分表現）。
@@ -336,6 +324,7 @@ final class NarrativeQuestionBanner: UIView {
         let b = UIButton(type: .system) // 追加: system ボタン
         KeyboardAppearance.styleButton(b, title: title, symbol: iconName)
         b.contentHorizontalAlignment = .left
+        b.titleLabel?.numberOfLines = 0
         b.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
         return b
     }
@@ -381,15 +370,4 @@ final class NarrativeQuestionBanner: UIView {
         }
     }
 
-    // MARK: - アクション（自由記述）
-
-    /// 追加:「決定」→ 選択済み value（あれば）+ 下書きを親へ通知する経路。実データ確定は controller 側で行う。
-    @objc private func commitTapped() {
-        onFreeTextCommit?() // 追加: controller が researchDraft を読んで保存する
-    }
-
-    /// 追加:「キャンセル」→ 研究入力モードを抜ける通知。
-    @objc private func cancelTapped() {
-        onFreeTextCancel?()
-    }
 }

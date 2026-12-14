@@ -159,7 +159,10 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
-        let landscape = view.window?.windowScene?.interfaceOrientation.isLandscape == true
+        // Face ID iPhones can supply a system globe outside the extension.
+        keyboardView.setNeedsInputModeSwitchKey(needsInputModeSwitchKey)
+        let landscape = view.window?.windowScene?.interfaceOrientation.isLandscape
+            ?? (traitCollection.verticalSizeClass == .compact)
         let height: CGFloat = landscape ? 250 : 290
         if keyboardBaseHeight != height {
             let extra = (keyboardHeightConstraint?.constant ?? keyboardBaseHeight) - keyboardBaseHeight
@@ -209,6 +212,7 @@ final class KeyboardViewController: UIInputViewController {
     /// 追加: キーボードが閉じたらセッションを終了しファイルを閉じる。
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        keyboardView.dismissKeyFeedback()
         abandonComposition()
         stopCheckTimer() // 追加: 表示中のみ稼働するタイマーを止める。
         sessionLogger.log(type: "meta", data: ["conversionCount": "\(conversionCount)"])
@@ -256,7 +260,6 @@ final class KeyboardViewController: UIInputViewController {
         if let t = target {
             pendingCheck = t
             keyboardView.setCheckPrompt(t.text.isEmpty ? "確認してください" : t.text)
-            NSLog("[MFK] updateInfoBar check target=\(t.logKey)") // 追加: チェック対象のデバッグ
             return
         }
 
@@ -275,7 +278,6 @@ final class KeyboardViewController: UIInputViewController {
         } else {
             keyboardView.setInfoText("")
         }
-        NSLog("[MFK] updateInfoBar next=\(String(describing: next?.logKey))") // 追加: 次の予定のデバッグ
     }
 
     /// 追加: 安否確認のチェックボタンが押されたときの処理。ログへ記録し表示を消す。
@@ -283,7 +285,6 @@ final class KeyboardViewController: UIInputViewController {
         guard let item = pendingCheck else { return }
         SafetyCheckLog.append(item)
         sessionLogger.log(type: "safetyCheck", data: ["scheduled": item.time, "question": item.text])
-        NSLog("[MFK] didTapSafetyCheck logged=\(item.logKey)") // 追加: チェック記録のデバッグ
         pendingCheck = nil
         keyboardView.clearCheckPrompt() // 追加: 押したら即座に表示を消す
         updateInfoBar() // 次の対象へ切替（無ければ「次の予定」表示に戻る）
@@ -292,10 +293,14 @@ final class KeyboardViewController: UIInputViewController {
     /// 追加: 1分間隔で updateInfoBar を呼ぶタイマーを開始する。
     private func startCheckTimer() {
         stopCheckTimer()
-        checkTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            self?.updateInfoBar()
-            self?.evaluateNarrativeTriggers() // 追加: 60秒ごとにお天気分の出題判定も回す（夜トリガー等の時刻到達に対応）
+        let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.updateInfoBar()
+                self?.evaluateNarrativeTriggers()
+            }
         }
+        checkTimer = timer
+        RunLoop.main.add(timer, forMode: .default)
     }
 
     /// 追加: タイマーを停止する。
@@ -334,14 +339,20 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private var traitsDocumentID: UUID?
+    private var traitsKeyboardType: UIKeyboardType?
     private func refreshInputTraits() {
         let document = currentDocumentID
-        if traitsDocumentID != document && !researchInputMode {
+        let type = textDocumentProxy.keyboardType ?? .default
+        // Some hosts supply no document identifier or reuse one across fields.
+        // Never force a user back into the default mode on every keystroke.
+        if !researchInputMode && (traitsDocumentID != document || traitsKeyboardType != type) {
             traitsDocumentID = document
+            traitsKeyboardType = type
+            keyboardView.setKeyboardType(type)
             let mode: InputMode?
-            switch textDocumentProxy.keyboardType ?? .default {
+            switch type {
             case .emailAddress, .URL, .asciiCapable, .twitter, .webSearch: mode = .alphabet
-            case .numberPad, .decimalPad, .phonePad, .asciiCapableNumberPad: mode = .number
+            case .numberPad, .decimalPad, .phonePad, .asciiCapableNumberPad, .numbersAndPunctuation: mode = .number
             default: mode = nil
             }
             if let mode {
@@ -351,15 +362,23 @@ final class KeyboardViewController: UIInputViewController {
             }
         }
         refreshEnglishSuggestions()
-        let titles: [UIReturnKeyType: String] = [.search: "検索", .send: "送信", .go: "開く", .done: "完了", .next: "次へ", .join: "接続", .continue: "続ける"]
+        let titles: [UIReturnKeyType: String] = [
+            .search: "検索", .google: "検索", .yahoo: "検索", .send: "送信", .go: "開く",
+            .done: "完了", .next: "次へ", .join: "接続", .route: "経路", .continue: "続ける"
+        ]
         keyboardView.returnTitle = titles[textDocumentProxy.returnKeyType ?? .default] ?? "改行"
-        keyboardView.overrideUserInterfaceStyle = textDocumentProxy.keyboardAppearance == .dark ? .dark : .unspecified
+        keyboardView.returnEnabled = textDocumentProxy.enablesReturnKeyAutomatically != true || textDocumentProxy.hasText
+        // Include the safe-area surround and honor an explicitly light host in dark mode.
+        switch textDocumentProxy.keyboardAppearance ?? .default {
+        case .dark: view.overrideUserInterfaceStyle = .dark
+        case .light: view.overrideUserInterfaceStyle = .light
+        default: view.overrideUserInterfaceStyle = .unspecified
+        }
         let defaults = UserDefaults(suiteName: AppConfig.appGroupID)
         guard defaults?.object(forKey: "englishAutoCapitalizationEnabled") as? Bool ?? true else {
             keyboardView.updateCapitalization(false); return
         }
         let context = researchInputMode ? researchDraft : (textDocumentProxy.documentContextBeforeInput ?? "")
-        let type = textDocumentProxy.keyboardType ?? .default
         if type == .emailAddress || type == .URL { keyboardView.updateCapitalization(false); return }
         let capitalization = textDocumentProxy.autocapitalizationType ?? .sentences
         let trimmed = context.trimmingCharacters(in: .whitespaces)
@@ -407,14 +426,12 @@ final class KeyboardViewController: UIInputViewController {
             keyboardView.topAnchor.constraint(equalTo: guide.topAnchor),
             keyboardView.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
         ])
-        // 追加: キーボード全体の高さは可変制約で管理する。ベースを 290pt にして各キーの高さを約46ptに確保し、
-        //       バナー表示時はその分だけ上乗せしてキー領域が縮まないようにする。
-        let baseHeight: CGFloat = 290
-        let hc = keyboardView.heightAnchor.constraint(greaterThanOrEqualToConstant: baseHeight)
-        hc.priority = .required
+        // UIKit may temporarily impose a different height during presentation
+        // or rotation. Prefer the requested deck height without fighting it.
+        let hc = keyboardView.heightAnchor.constraint(equalToConstant: keyboardBaseHeight)
+        hc.priority = UILayoutPriority(999)
         hc.isActive = true
         keyboardHeightConstraint = hc // 追加: バナー表示で更新するため保持
-        keyboardBaseHeight = baseHeight // 追加: 上乗せ計算の基準
         // 追加: バナー高さ変化をキーボード全体の高さへ反映する（キーを縮めずバナー分だけ背を高くする）。
         keyboardView.onRequiredExtraHeightChanged = { [weak self] extra in
             guard let self = self else { return }
@@ -425,7 +442,7 @@ final class KeyboardViewController: UIInputViewController {
     /// 追加: キーボード全体の高さ制約。バナー表示時に定数を増やす。
     private var keyboardHeightConstraint: NSLayoutConstraint?
     /// 追加: バナー非表示時の基準高さ。
-    private var keyboardBaseHeight: CGFloat = 260
+    private var keyboardBaseHeight: CGFloat = 290
 
     /// App Group の設定を UI / 状態へ反映する。
     private func applySettings() {
@@ -446,6 +463,7 @@ final class KeyboardViewController: UIInputViewController {
         // 追加: Full Access 無しの Keyboard Extension は触覚フィードバックがサンドボックスで
         // 使えず AVAudioSession/CHHapticEngine のエラーログを吐き続ける。hasFullAccess で抑制する。
         let haptics = hasFullAccess
+        keyboardView.toolsAvailable = hasFullAccess
         NSLog("[MFK] applySettings hasFullAccess=\(hasFullAccess) haptics=\(haptics)") // 追加: Full Access 判定のデバッグ
         keyboardView.applySettings(toggleInput: toggle, flickOnly: flickOnly, haptics: haptics)
     }
@@ -1082,7 +1100,7 @@ extension KeyboardViewController: KeyboardActionDelegate {
 
     func keyboardDidMoveCursor(by offset: Int) {
         // 未確定が無いときのみ実カーソルを移動。
-        guard inputState.currentResult.composition.isEmpty else { return }
+        guard !researchInputMode, inputState.currentResult.composition.isEmpty else { return }
         sessionLogger.log(type: "moveCursor", data: ["offset": "\(offset)"]) // 追加: カーソル移動を記録
         textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
     }

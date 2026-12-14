@@ -25,18 +25,20 @@ enum KeyboardAppearance {
         }
     }
 
-    static let canvas = adaptive(0xD1D3D9, 0x202020)
-    static let surface = adaptive(0xD1D3D9, 0x202020)
-    static let key = adaptive(0xFFFFFF, 0x6B6B6B)
-    static let utilityKey = adaptive(0xADB3BD, 0x454545)
+    static let canvas = adaptive(0xD1D4DA, 0x212124)
+    static let surface = canvas
+    static let key = adaptive(0xFFFFFF, 0x626266)
+    static let utilityKey = adaptive(0xB0B5BF, 0x404044)
     static let ink = adaptive(0x000000, 0xFFFFFF)
-    static let secondaryInk = adaptive(0x526B76, 0xB0C3CD)
-    static let accent = adaptive(0x007AFF, 0x0A84FF)
-    static let accentFill = adaptive(0x007AFF, 0x0A84FF)
-    static let accentSoft = adaptive(0xB8BDC7, 0x858585)
-    static let border = adaptive(0xCDDADE, 0x455660)
+    static let secondaryInk = adaptive(0x44464C, 0xD1D1D6)
+    static let accent = adaptive(0x0053B8, 0x80BCFF)
+    static let accentFill = adaptive(0x0069DF, 0x0066D9)
+    static let accentPressed = adaptive(0x0052B5, 0x004DAB)
+    static let accentSoft = adaptive(0xECEEF2, 0x454549)
+    static let pressed = adaptive(0xAEB3BD, 0x707075)
+    static let border = adaptive(0x747781, 0x9A9A9F)
 
-    static func styleButton(_ button: UIButton, title: String, symbol: String? = nil,
+    @MainActor static func styleButton(_ button: UIButton, title: String, symbol: String? = nil,
                             prominent: Bool = false, compact: Bool = false) {
         var config = UIButton.Configuration.plain()
         config.title = title
@@ -44,21 +46,37 @@ enum KeyboardAppearance {
         config.imagePadding = compact ? 4 : 10
         config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
             pointSize: compact ? 12 : 18, weight: .medium)
-        config.baseForegroundColor = prominent ? .white : accent
+        config.baseForegroundColor = prominent ? .white : (compact ? accent : ink)
+        config.titleLineBreakMode = compact ? .byTruncatingTail : .byWordWrapping
         config.background.backgroundColor = prominent ? accentFill : (compact ? accentSoft : key)
         config.background.cornerRadius = compact ? 9 : 13
         config.cornerStyle = .fixed
-        config.contentInsets = NSDirectionalEdgeInsets(top: compact ? 6 : 12,
+        config.contentInsets = NSDirectionalEdgeInsets(top: compact ? 4 : 12,
                                                        leading: compact ? 8 : 16,
-                                                       bottom: compact ? 6 : 12,
+                                                       bottom: compact ? 4 : 12,
                                                        trailing: compact ? 8 : 16)
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
             var attributes = attributes
-            attributes.font = UIFont.systemFont(ofSize: compact ? 12 : 17, weight: .semibold)
+            attributes.font = UIFontMetrics(forTextStyle: compact ? .footnote : .body).scaledFont(
+                for: .systemFont(ofSize: compact ? 13 : 17, weight: compact ? .semibold : .regular),
+                maximumPointSize: compact ? 15 : 22)
             return attributes
         }
         button.configuration = config
+        button.accessibilityLabel = title
         button.layer.cornerCurve = .continuous
+    }
+}
+
+/// The normal globe lives on the key grid. A full-screen question or the
+/// expanded candidate list must not trap users on an older iPhone.
+private final class OverlayGlobeButton: UIButton {
+    var advance: (() -> Void)?
+
+    override func accessibilityActivate() -> Bool {
+        guard let advance else { return false }
+        advance()
+        return true
     }
 }
 
@@ -67,8 +85,8 @@ final class KeyboardView: UIView {
     /// 入力イベントの通知先。KeyboardViewController が実装する。
     weak var actionDelegate: KeyboardActionDelegate?
     var onInputModeList: ((UIView, UIEvent) -> Void)?
-    @objc private func showInputModeList(_ sender: UIView, event: UIEvent) {
-        onInputModeList?(sender, event)
+    @objc private func showInputModeList(_ sender: UIView, event: UIEvent?) {
+        if let event { onInputModeList?(sender, event) }
     }
     private func wireGlobe(_ button: FlickKeyButton) {
         if button.keyDefinition.action == .nextKeyboard {
@@ -88,15 +106,45 @@ final class KeyboardView: UIView {
 
     /// 現在の入力モード。
     private(set) var inputMode: InputMode = .hiragana
+    private var needsGlobe = true
+    private var keyboardType: UIKeyboardType = .default
+    private var previousSize: CGSize = .zero
+
+    func setNeedsInputModeSwitchKey(_ needed: Bool) {
+        guard needed != needsGlobe else { return }
+        needsGlobe = needed
+        updateOverlayGlobe()
+        rebuildKeys()
+    }
+
+    func setKeyboardType(_ type: UIKeyboardType) {
+        guard type != keyboardType else { return }
+        let before = shortcuts
+        keyboardType = type
+        if before != shortcuts { rebuildKeys() }
+    }
+
+    /// Host-specific shortcuts do not belong in a private research answer.
+    private var shortcuts: [String] {
+        guard inputMode == .alphabet, surface != .draft else { return [] }
+        switch keyboardType {
+        case .emailAddress: return ["@", "."]
+        case .URL: return [".", "/"]
+        case .twitter: return ["@", "#"]
+        case .webSearch: return ["."]
+        default: return []
+        }
+    }
 
     private var shiftEnabled = false
     private var capsLocked = false
     private var lastShiftTap: TimeInterval = -.infinity
     private var manualShift = false
-    var returnTitle = "改行" { didSet { updateKeyLabels() } }
+    var returnTitle = "改行" { didSet { if oldValue != returnTitle { updateKeyLabels() } } }
+    var returnEnabled = true { didSet { if oldValue != returnEnabled { updateKeyLabels() } } }
 
     func updateCapitalization(_ uppercase: Bool) {
-        guard !capsLocked, !manualShift else { return }
+        guard !capsLocked, !manualShift, shiftEnabled != uppercase else { return }
         shiftEnabled = uppercase
         updateKeyLabels()
     }
@@ -105,12 +153,16 @@ final class KeyboardView: UIView {
 
     /// 追加: 候補バーの上に置く「お天気分」質問／手動イベントバナー。既定は高さ0 + 非表示。
     let questionBanner = NarrativeQuestionBanner()
+    private enum Surface { case typing, fullScreen, draft }
+    private var surface: Surface = .typing
 
     /// 追加: バナーの高さ制約。質問なし=0。フル画面時は無効化して bannerFullScreenConstraint を使う。
     private var bannerHeightConstraint: NSLayoutConstraint?
 
     /// 追加: フル画面時にバナー下端を infoBar の上まで伸ばす制約。質問表示中のみ有効化する。
     private var bannerFullScreenConstraint: NSLayoutConstraint?
+    private var candidateTop: NSLayoutConstraint?
+    private var hiddenCandidateTop: NSLayoutConstraint?
 
     /// 追加: フル画面時に追加で確保する高さ（pt）。選択肢を大きく並べるため通常より背を高くする。
     static let bannerVisibleHeight: CGFloat = 60
@@ -128,7 +180,12 @@ final class KeyboardView: UIView {
     /// 追加: 情報バー内の文言ラベル（予定・安否確認の質問文など）。
     private let infoLabel: UILabel = {
         let l = UILabel()
-        l.font = .systemFont(ofSize: 13, weight: .medium)
+        l.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
+            for: .systemFont(ofSize: 13, weight: .medium), maximumPointSize: 16)
+        l.adjustsFontForContentSizeCategory = true
+        l.numberOfLines = 2
+        l.adjustsFontSizeToFitWidth = true
+        l.minimumScaleFactor = 0.85
         l.textColor = KeyboardAppearance.secondaryInk
         l.textAlignment = .center
         l.text = ""
@@ -138,8 +195,6 @@ final class KeyboardView: UIView {
     /// 追加: 安否確認のチェックボタン。既定は非表示。押下で onCheck を呼ぶ。
     private let checkButton: UIButton = {
         let b = UIButton(type: .system)
-        b.setTitle("チェック", for: .normal)
-        b.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
         b.setContentHuggingPriority(.required, for: .horizontal)
         b.isHidden = true
         return b
@@ -147,10 +202,15 @@ final class KeyboardView: UIView {
 
     /// 追加: 最下層に表示する情報バー（文言ラベル + チェックボタン + 記録・情報メニュー）。入力欄には書かず表示のみ。
     private let toolsButton = UIButton(type: .system)
+    private let overlayGlobe = OverlayGlobeButton(type: .system)
     private var displayedResult = ConversionResult.empty
+    private var englishCandidates: [ConversionCandidate] = []
+    var toolsAvailable = true {
+        didSet { toolsButton.isEnabled = toolsAvailable && surface == .typing }
+    }
 
     private lazy var infoBar: UIStackView = {
-        let s = UIStackView(arrangedSubviews: [infoLabel, checkButton, toolsButton])
+        let s = UIStackView(arrangedSubviews: [overlayGlobe, infoLabel, checkButton, toolsButton])
         s.axis = .horizontal
         s.spacing = 8
         s.alignment = .center
@@ -189,7 +249,7 @@ final class KeyboardView: UIView {
         let s = UIStackView()
         s.axis = .vertical
         s.distribution = .fillEqually
-        s.spacing = 6
+        s.spacing = 0
         s.translatesAutoresizingMaskIntoConstraints = false
         return s
     }()
@@ -208,10 +268,30 @@ final class KeyboardView: UIView {
 
     private func setup() {
         translatesAutoresizingMaskIntoConstraints = false
+        // The extension supports Japanese and Latin; don't mirror the rows
+        // merely because the host application uses a right-to-left interface.
+        semanticContentAttribute = .forceLeftToRight
         backgroundColor = KeyboardAppearance.canvas
         tintColor = KeyboardAppearance.accent
         KeyboardAppearance.styleButton(checkButton, title: "チェック", prominent: true, compact: true)
 
+        overlayGlobe.isHidden = true
+        overlayGlobe.setImage(UIImage(systemName: "globe"), for: .normal)
+        overlayGlobe.tintColor = KeyboardAppearance.ink
+        overlayGlobe.accessibilityLabel = "次のキーボード"
+        overlayGlobe.advance = { [weak self] in self?.actionDelegate?.keyboardDidTapNextKeyboard() }
+        overlayGlobe.addTarget(self, action: #selector(showInputModeList(_:event:)), for: .allTouchEvents)
+        overlayGlobe.addAction(UIAction { [weak self] _ in
+            guard let self, self.onInputModeList == nil else { return }
+            self.overlayGlobe.advance?()
+        }, for: .touchUpInside)
+
+        toolsButton.tintColor = KeyboardAppearance.ink
+        toolsButton.setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: 20, weight: .regular),
+                                                    forImageIn: .normal)
+        infoLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // A required width on a hidden arranged subview conflicts with UIStackView's zero width.
+        checkButton.setContentCompressionResistancePriority(UILayoutPriority(999), for: .horizontal)
         toolsButton.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
         toolsButton.accessibilityLabel = "記録・情報"
         toolsButton.showsMenuAsPrimaryAction = true
@@ -220,7 +300,6 @@ final class KeyboardView: UIView {
             UIAction(title: "情報", image: UIImage(systemName: "info.circle")) { [weak self] _ in self?.onInfoTap?() }
         ])
         toolsButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        toolsButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
 
         candidateBar.translatesAutoresizingMaskIntoConstraints = false
         candidateList.translatesAutoresizingMaskIntoConstraints = false
@@ -236,7 +315,22 @@ final class KeyboardView: UIView {
         // 追加: 候補一覧は展開時にキー領域を覆うため最前面に置く（rootStack より後に追加）。
         addSubview(candidateList)
 
-        checkButton.addTarget(self, action: #selector(checkButtonTapped), for: .touchUpInside) // 追加
+        // Prefer 44pt accessories in portrait. In compact landscape keep
+        // four rows of 44pt hit cells by compressing the two bars first.
+        let globeWidth = overlayGlobe.widthAnchor.constraint(equalToConstant: 44)
+        globeWidth.priority = UILayoutPriority(999)
+        let footerHeight = infoBar.heightAnchor.constraint(equalToConstant: 44)
+        footerHeight.priority = UILayoutPriority(775)
+        let footerMinimum = infoBar.heightAnchor.constraint(greaterThanOrEqualToConstant: 34)
+        footerMinimum.priority = UILayoutPriority(925)
+        let candidateHeight = candidateBar.heightAnchor.constraint(equalToConstant: 44)
+        candidateHeight.priority = UILayoutPriority(800)
+        let candidateMinimum = candidateBar.heightAnchor.constraint(greaterThanOrEqualToConstant: 36)
+        candidateMinimum.priority = UILayoutPriority(930)
+        let gridMinimum = rootStack.heightAnchor.constraint(greaterThanOrEqualToConstant: 4 * 44)
+        gridMinimum.priority = UILayoutPriority(900)
+
+        checkButton.addAction(UIAction { [weak self] _ in self?.onCheck?() }, for: .touchUpInside)
 
         // 追加: バナーのコールバックを透過プロパティへ中継する（proxy へは一切繋がない）。
         questionBanner.onSelectOption = { [weak self] option in self?.onQuestionOption?(option) }
@@ -247,18 +341,18 @@ final class KeyboardView: UIView {
         questionBanner.onManualEvent = { [weak self] event in self?.onManualEvent?(event) }
         questionBanner.onInfoClose = { [weak self] in self?.onInfoClose?() } // 追加: Info ページ「閉じる」中継
 
-        candidateBar.onSelect = { [weak self] candidate in
-            self?.actionDelegate?.keyboardDidSelectCandidate(id: candidate.id)
+        let selectCandidate: (ConversionCandidate) -> Void = { [weak self] candidate in
+            guard let self, self.surface == .typing else { return }
+            if !self.candidateList.isHidden { self.setCandidateListVisible(false) }
+            self.actionDelegate?.keyboardDidSelectCandidate(id: candidate.id)
         }
+        candidateBar.onSelect = selectCandidate
         candidateBar.onExpand = { [weak self] in
             guard let self else { return }
             self.setCandidateListVisible(self.candidateList.isHidden)
         }
         candidateList.onClose = { [weak self] in self?.setCandidateListVisible(false) }
-        candidateList.onSelect = { [weak self] candidate in
-            self?.setCandidateListVisible(false)
-            self?.actionDelegate?.keyboardDidSelectCandidate(id: candidate.id)
-        }
+        candidateList.onSelect = selectCandidate
 
         // 追加: バナー高さ制約を保持（既定0 = 非表示）。フル画面時は無効化する。
         let bh = questionBanner.heightAnchor.constraint(equalToConstant: 0)
@@ -268,19 +362,24 @@ final class KeyboardView: UIView {
         let bf = questionBanner.bottomAnchor.constraint(equalTo: infoBar.topAnchor, constant: -3)
         bannerFullScreenConstraint = bf
         bf.isActive = false
+        // Hidden views keep their constraints. Keep the hidden grid below the
+        // keyboard top, not below an expanded banner (a negative-height grid).
+        let normalTop = candidateBar.topAnchor.constraint(equalTo: questionBanner.bottomAnchor)
+        candidateTop = normalTop
+        hiddenCandidateTop = candidateBar.topAnchor.constraint(equalTo: topAnchor)
 
         NSLayoutConstraint.activate([
             // 追加: バナーを最上部にピン留め（候補バーの上）。
             questionBanner.topAnchor.constraint(equalTo: topAnchor),
             questionBanner.leadingAnchor.constraint(equalTo: leadingAnchor),
             questionBanner.trailingAnchor.constraint(equalTo: trailingAnchor),
-            bh, // 追加: 可変高さ（0/64）
+            bh,
 
             // 変更: 候補バーの上端を topAnchor からバナーの下端へ付け替える。
-            candidateBar.topAnchor.constraint(equalTo: questionBanner.bottomAnchor),
+            normalTop,
             candidateBar.leadingAnchor.constraint(equalTo: leadingAnchor),
             candidateBar.trailingAnchor.constraint(equalTo: trailingAnchor),
-            candidateBar.heightAnchor.constraint(equalToConstant: 44),
+            candidateHeight, candidateMinimum,
 
             candidateList.topAnchor.constraint(equalTo: candidateBar.bottomAnchor),
             candidateList.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -288,67 +387,135 @@ final class KeyboardView: UIView {
             // 追加: 展開時にキー領域全体を覆うよう下端を親まで伸ばす（これが無いと高さが確保されず見えない）。
             candidateList.bottomAnchor.constraint(equalTo: infoBar.topAnchor),
 
-            rootStack.topAnchor.constraint(equalTo: candidateBar.bottomAnchor, constant: 6),
-            rootStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            rootStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            rootStack.topAnchor.constraint(equalTo: candidateBar.bottomAnchor),
+            rootStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            rootStack.trailingAnchor.constraint(equalTo: trailingAnchor),
             // 変更: rootStack の下端を親からではなく infoBar の上に付け替える。
-            rootStack.bottomAnchor.constraint(equalTo: infoBar.topAnchor, constant: -3),
+            rootStack.bottomAnchor.constraint(equalTo: infoBar.topAnchor),
+            gridMinimum,
 
-            // 追加: 情報バーを最下層に固定（高さ 32pt。予定・チェックと記録メニューを表示）。
+            // Preserve the original schedule, safety check and tools row beneath the keys.
             infoBar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             infoBar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            infoBar.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
-            infoBar.heightAnchor.constraint(equalToConstant: 32),
+            infoBar.bottomAnchor.constraint(equalTo: bottomAnchor),
+            footerHeight, footerMinimum, globeWidth,
+            overlayGlobe.heightAnchor.constraint(equalTo: infoBar.heightAnchor),
+            toolsButton.heightAnchor.constraint(equalTo: infoBar.heightAnchor),
+            checkButton.heightAnchor.constraint(equalTo: infoBar.heightAnchor),
         ])
 
         rebuildKeys()
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if previousSize != .zero && previousSize != bounds.size { dismissKeyFeedback() }
+        previousSize = bounds.size
+    }
+
+    func dismissKeyFeedback() {
+        keyButtons.forEach { $0.dismissFeedback() }
+    }
+
+    var feedbackBounds: CGRect {
+        let top = surface == .draft ? candidateBar.frame.minY : bounds.minY
+        return CGRect(x: bounds.minX, y: top, width: bounds.width, height: max(0, bounds.maxY - top))
+    }
+
+    /// A slide may correct a QWERTY character but never trigger a different
+    /// command (such as Delete, Return, or opening a research menu).
+    func characterKey(at point: CGPoint) -> FlickKeyButton? {
+        guard !rootStack.isHidden, candidateList.isHidden,
+              let key = hitTest(point, with: nil) as? FlickKeyButton,
+              key.isEnabled, case .input = key.keyDefinition.action else { return nil }
+        return key
+    }
+
+    func setCursorTracking(_ tracking: Bool) {
+        for key in keyButtons { key.setCursorTracking(tracking) }
+    }
+
+    private func updateOverlayGlobe() {
+        overlayGlobe.isHidden = !needsGlobe || (surface != .fullScreen && candidateList.isHidden)
+    }
+
     // MARK: - 公開 API（状態更新）
 
-    /// エンジンからの ConversionResult を受けて候補バー/一覧を再描画する。
     func update(with result: ConversionResult) {
         let readingChanged = displayedResult.composition != result.composition
         displayedResult = result
-        let focused = result.isConverting && result.segments.indices.contains(result.focusedSegment)
-            ? result.segments[result.focusedSegment].selected.id : result.candidates.first?.id
-        candidateBar.setCandidates(result.candidates, focused: focused, resetScroll: readingChanged)
-        candidateList.setCandidates(result.candidates, focused: focused, resetScroll: readingChanged)
+        englishCandidates.removeAll()
+        updateCandidates(resetScroll: readingChanged)
         updateKeyLabels()
-        if result.candidates.isEmpty { setCandidateListVisible(false) }
     }
 
     func setEnglishSuggestions(_ words: [String]) {
-        let candidates = words.enumerated().map { ConversionCandidate(id: "english:\($0.offset)", value: $0.element, reading: $0.element) }
-        candidateBar.setCandidates(candidates, focused: nil)
-        candidateList.setCandidates(candidates, focused: nil)
-        if candidates.isEmpty { setCandidateListVisible(false) }
+        guard inputMode == .alphabet else { return }
+        let candidates = words.enumerated().map {
+            ConversionCandidate(id: "english:\($0.offset)", value: $0.element, reading: $0.element)
+        }
+        guard candidates != englishCandidates else { return }
+        englishCandidates = candidates
+        updateCandidates(resetScroll: true)
+    }
+
+    private func updateCandidates(resetScroll: Bool) {
+        let candidates: [ConversionCandidate]
+        let focused: String?
+        if surface == .draft {
+            // The controller appends directly to researchDraft. Don't offer
+            // a stale host word or suggestion that cannot be selected here.
+            candidates = []
+            focused = nil
+        } else if inputMode == .alphabet {
+            candidates = englishCandidates
+            focused = nil
+        } else if inputMode == .hiragana || inputMode == .katakana {
+            let result = displayedResult
+            candidates = result.candidates
+            focused = result.isConverting && result.segments.indices.contains(result.focusedSegment)
+                ? result.segments[result.focusedSegment].selected.id : candidates.first?.id
+        } else {
+            candidates = []
+            focused = nil
+        }
+        candidateBar.setCandidates(candidates, focused: focused, resetScroll: resetScroll)
+        candidateList.setCandidates(candidates, focused: focused, resetScroll: resetScroll)
+        if candidates.count < 2 && !candidateList.isHidden { setCandidateListVisible(false) }
     }
 
     private func updateKeyLabels() {
+        let composing = surface != .draft && !displayedResult.composition.isEmpty
+        let enterTitle = surface == .draft ? "改行" : returnTitle
         for button in keyButtons {
             switch button.keyDefinition.action {
             case let .input(text):
                 button.setDisplayTitle(inputMode == .alphabet && shiftEnabled ? text.uppercased() : text)
             case .shift:
-                button.setDisplayTitle(capsLocked ? "⇪" : (shiftEnabled ? "⬆" : "⇧"))
+                button.setShift(enabled: shiftEnabled, locked: capsLocked)
             case .space:
-                button.setDisplayTitle(displayedResult.composition.isEmpty ? (inputMode == .alphabet ? "space" : "空白") : "変換")
+                button.setDisplayTitle(composing ? "変換" : (inputMode == .alphabet ? "space" : "空白"))
             case .returnOrConfirm:
-                button.setDisplayTitle(displayedResult.composition.isEmpty ? returnTitle : "確定")
+                button.isEnabled = composing || surface == .draft || returnEnabled
+                button.alpha = button.isEnabled ? 1 : 0.45
+                button.setReturn(title: composing ? "確定" : enterTitle,
+                                 primary: button.isEnabled && (composing || enterTitle != "改行"))
             case .nextCandidate:
-                button.isEnabled = !displayedResult.composition.isEmpty
-                button.alpha = button.isEnabled ? 1 : 0.4
+                button.isEnabled = composing
+                button.alpha = button.isEnabled ? 1 : 0.45
             default: break
             }
         }
     }
 
-    /// 入力モードを設定してキーを再構築する。
     func setInputMode(_ mode: InputMode) {
         guard mode != inputMode else { return }
         inputMode = mode
         manualShift = false
+        lastShiftTap = -.infinity
+        englishCandidates.removeAll()
+        setCandidateListVisible(false)
+        updateCandidates(resetScroll: true)
         rebuildKeys()
     }
 
@@ -359,10 +526,14 @@ final class KeyboardView: UIView {
         hapticsEnabled = haptics
     }
 
-    /// 候補一覧の表示切替。
     func setCandidateListVisible(_ visible: Bool) {
-        candidateList.isHidden = !visible
-        candidateBar.setExpanded(visible)
+        let show = visible && surface == .typing
+        if show { dismissKeyFeedback() }
+        candidateList.isHidden = !show
+        rootStack.accessibilityElementsHidden = show
+        rootStack.isUserInteractionEnabled = !show
+        candidateBar.setExpanded(show)
+        updateOverlayGlobe()
     }
 
     /// 追加: 最下層の情報バーに文言を設定する（表示のみ）。
@@ -383,160 +554,172 @@ final class KeyboardView: UIView {
         checkButton.isHidden = true
     }
 
-    /// 追加: チェックボタン押下。
-    @objc private func checkButtonTapped() {
-        onCheck?()
-    }
-
-    /// 追加:「記録」ボタン押下。手動イベントバナーを開く指示を controller へ送る。
-    /// 追加:「情報」ボタン押下。Info ページを開く指示を controller へ送る。
-    /// 変更: 質問をバナーに表示する。フル画面モードでキーボード全体を占有する（キー・候補バーを隠す）。
     func showQuestion(_ pending: PendingQuestion, isPreview: Bool = false) {
-        questionBanner.showQuestion(pending, isPreview: isPreview) // 追加: 内容とプレビュー表示を構築
-        setNarrativeFullScreen(true) // 追加: キー領域・候補バーを隠してバナーが全面を使う
+        questionBanner.showQuestion(pending, isPreview: isPreview)
+        showSurface(.fullScreen)
     }
 
-    /// 追加: 表示中の質問の選択肢画面を切り替える（活動の大分類→詳細、夜の5尺度を順に出す）。
     func showQuestionOptions(prompt: String, options: [QuestionOption], allowFreeText: Bool, showSnooze: Bool = true) {
-        questionBanner.showOptions(prompt: prompt, options: options, allowFreeText: allowFreeText, showSnooze: showSnooze) // 追加: 内容差し替え
-        setNarrativeFullScreen(true) // 追加: 自由入力から戻った場合もフル画面にする
+        questionBanner.showOptions(prompt: prompt, options: options, allowFreeText: allowFreeText, showSnooze: showSnooze)
+        showSurface(.fullScreen)
     }
 
-    /// 変更: バナーを閉じる（フル画面解除 + 内容消去）。通常のキーボードへ戻る。
     func hideQuestion() {
-        setNarrativeFullScreen(false) // 追加: 通常キーボード表示へ戻す
-        questionBanner.clear() // 追加: 内容消去
+        questionBanner.clear()
+        showSurface(.typing)
     }
 
-    /// 変更: 手動イベント4ボタンをバナーに表示する（infoBar「記録」から）。フル画面で表示。
     func showManualEventPicker() {
-        questionBanner.showManualEvents() // 追加: 手動イベントボタン構築
-        setNarrativeFullScreen(true) // 追加: フル画面で大きなボタンを見せる
+        questionBanner.showManualEvents()
+        showSurface(.fullScreen)
     }
 
-    /// 追加: Info ページ（HealthKit 活動量サマリー）をバナーに表示する。フル画面で表示。
     func showInfo(text: String) {
-        questionBanner.showInfo(text: text) // 追加: 活動量サマリー構築
-        setNarrativeFullScreen(true) // 追加: フル画面で全項目を見せる
+        questionBanner.showInfo(text: text)
+        showSurface(.fullScreen)
     }
 
-    /// 追加: 「お天気分」フル画面モードの ON/OFF。
-    /// ON のとき、バナーをキーボード全体（候補バー〜キー領域〜infoBar の上まで）に広げ、
-    /// 候補バー・キー領域・候補一覧を隠す。OFF で元の通常キーボードへ戻す。
-    private func setNarrativeFullScreen(_ on: Bool) {
-        questionBanner.isHidden = !on // 追加: バナーの表示切替
-        candidateBar.isHidden = on // 追加: 質問中は候補バーを隠す
-        rootStack.isHidden = on // 追加: 質問中はキー領域を隠す
-        if on { setCandidateListVisible(false) } // 追加: 候補一覧が開いていたら閉じる
-
-        // 追加: 制約を入れ替える。ON はバナー下端を infoBar の上まで伸ばして全面占有、OFF は高さ0に戻す。
-        bannerHeightConstraint?.isActive = !on // 追加: OFF のときだけ高さ0制約を使う
-        bannerFullScreenConstraint?.isActive = on // 追加: ON のときだけ下端まで伸ばす
-        onRequiredExtraHeightChanged?(on ? Self.bannerVisibleHeight : 0) // 追加: フル画面時はキーボード全体を高くして選択肢を見せる
-        NSLog("[MFK-Narrative] fullScreen=\(on)") // 追加: 表示モードのデバッグ
-    }
-
-    /// 追加: 研究入力モードの下書き文字列をバナーへ反映する。
     func setResearchDraft(_ text: String) {
         questionBanner.updateFreeTextDraft(text)
     }
 
-    /// 変更: バナーを自由記述 UI に切り替える／戻す。
-    /// 自由記述中はフリック入力でキーを打つ必要があるため、フル画面を解除してキー領域を表示する
-    /// （バナーは上部の帯に戻り、下書きと決定/キャンセルだけを見せる）。
-    /// 自由記述をやめて選択肢へ戻るときは、再びフル画面にして大きな選択肢を見せる。
     func setResearchFreeTextMode(_ on: Bool) {
         questionBanner.setFreeTextMode(on)
-        if on {
-            // 追加: キーを出すためフル画面を解除し、バナーは帯状で残す。
-            candidateBar.isHidden = false // 追加: 変換候補を見せる（自由記述もかな漢字変換を使う）
-            rootStack.isHidden = false // 追加: キー領域を出す
-            bannerFullScreenConstraint?.isActive = false // 追加: 全面制約を外す
-            bannerHeightConstraint?.isActive = true // 追加: 帯状の高さ制約へ戻す
-            bannerHeightConstraint?.constant = Self.bannerVisibleHeight // 追加: 帯の高さ
-            questionBanner.isHidden = false // 追加: バナー自体は出したままにする
-            onRequiredExtraHeightChanged?(Self.bannerVisibleHeight) // 追加: 帯の分だけ全体を高くする
-            NSLog("[MFK-Narrative] freeText mode: keys visible") // 追加: デバッグ
+        showSurface(on ? .draft : .fullScreen)
+    }
+
+    /// Hidden views still participate in Auto Layout. Never anchor the hidden
+    /// grid below a full-height panel: that would give it a negative height.
+    /// Returning from a 60pt draft also needs to reset the old height to zero.
+    private func showSurface(_ next: Surface) {
+        let oldShortcuts = shortcuts
+        let wasDraft = surface == .draft
+        surface = next
+        dismissKeyFeedback()
+        setCandidateListVisible(false)
+        questionBanner.isHidden = next == .typing
+        toolsButton.isEnabled = toolsAvailable && next == .typing
+        candidateBar.isHidden = next == .fullScreen
+        rootStack.isHidden = next == .fullScreen
+
+        if next == .fullScreen {
+            candidateTop?.isActive = false
+            hiddenCandidateTop?.isActive = true
+            bannerHeightConstraint?.isActive = false
+            bannerFullScreenConstraint?.isActive = true
         } else {
-            setNarrativeFullScreen(true) // 追加: 選択肢表示へ戻るのでフル画面に戻す
+            bannerFullScreenConstraint?.isActive = false
+            bannerHeightConstraint?.constant = next == .draft ? Self.bannerVisibleHeight : 0
+            bannerHeightConstraint?.isActive = true
+            hiddenCandidateTop?.isActive = false
+            candidateTop?.isActive = true
         }
+        if oldShortcuts != shortcuts { rebuildKeys() }
+        if wasDraft != (next == .draft) {
+            updateCandidates(resetScroll: true)
+            updateKeyLabels()
+        }
+        onRequiredExtraHeightChanged?(next == .typing ? 0 : Self.bannerVisibleHeight)
+        // Full-screen and draft have the same outer height. Invalidate the
+        // container even when the host has no resize to trigger a layout pass.
+        setNeedsLayout()
     }
 
     // MARK: - キー構築（データ駆動）
 
-    private func rebuildKeys() {
-        for v in rootStack.arrangedSubviews {
-            rootStack.removeArrangedSubview(v)
-            v.removeFromSuperview()
-        }
-        keyButtons.removeAll()
+    private var usesKanaGrid: Bool { inputMode == .hiragana || inputMode == .katakana }
 
+    /// Preserve KeyLayout as the source of all mode and input actions. Only
+    /// adapt the bottom row for the host field and a system-provided globe.
+    private func adaptedRow(_ row: [KeyDefinition]) -> [KeyDefinition] {
+        guard row.first?.row == KeyLayout.rowCount - 1 else { return row }
+        var result: [KeyDefinition] = []
+        func append(_ label: String, _ action: KeyAction) {
+            result.append(KeyDefinition(label: label, action: action, row: KeyLayout.rowCount - 1, column: result.count))
+        }
+        for key in row {
+            if key.action == .nextKeyboard && !needsGlobe {
+                // On a kana grid the slot can't simply disappear. Use the
+                // existing symbols page, reachable in one tap instead of two.
+                if usesKanaGrid { append("#+=", .setInputMode(.symbol)) }
+                continue
+            }
+            if key.action == .returnOrConfirm {
+                for text in shortcuts { append(text, .input(text)) }
+            }
+            append(key.label, key.action)
+        }
+        return result
+    }
+
+    private func keyWeight(_ def: KeyDefinition) -> CGFloat {
+        if usesKanaGrid {
+            return def.column == 0 || def.column == KeyLayout.columnCount - 1 ? 0.82 : 1
+        }
+        if def.row == 3 {
+            switch def.action {
+            case .space: return (needsGlobe ? 3.8 : 4.95) - CGFloat(shortcuts.count) * 0.85
+            case .returnOrConfirm: return 1.95
+            case .nextKeyboard: return 1.15
+            case .input: return 1
+            default: return 1.25
+            }
+        }
+        if def.row == 2 && (def.column == 0 || def.action == .backspace) {
+            return inputMode == .alphabet ? 1.5 : 1.2
+        }
+        return 1
+    }
+
+    private func rebuildKeys() {
+        dismissKeyFeedback()
+        rootStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        keyButtons.removeAll(keepingCapacity: true)
         let layout = KeyLayout.layout(for: inputMode)
-        // 行ごとに横スタックを作る。
         for row in 0..<KeyLayout.rowCount {
             let rowStack = UIStackView()
             rowStack.axis = .horizontal
             rowStack.distribution = .fill
-            rowStack.spacing = 6
-
-            let rowKeys = layout.filter { $0.row == row }
-            if inputMode == .alphabet || inputMode == .number || inputMode == .symbol {
-                rowStack.spacing = 5
-                rootStack.addArrangedSubview(rowStack) // 変更: spacer の rootStack 幅制約より先に階層へ入れる（共通祖先なしクラッシュ対策）
-                var previous: FlickKeyButton?
-                var previousWeight: CGFloat = 1
-                if row == 1 && inputMode == .alphabet {
-                    let spacer = UIView()
-                    rowStack.addArrangedSubview(spacer)
-                    spacer.widthAnchor.constraint(equalTo: rootStack.widthAnchor, multiplier: 0.045).isActive = true
-                }
-                for def in rowKeys {
-                    let button = FlickKeyButton(keyDefinition: def)
-                    button.delegate = self
-                    wireGlobe(button)
-                    button.hapticsEnabled = hapticsEnabled
-                    button.isRepeatable = def.action == .backspace
-                    keyButtons.append(button)
-                    rowStack.addArrangedSubview(button)
-                    let weight: CGFloat = def.action == .space ? 3.4 : (row == 3 && def.action == .returnOrConfirm ? 1.7 : (row == 2 && (def.action == .shift || def.action == .backspace) ? 1.4 : 1))
-                    if let previous {
-                        button.widthAnchor.constraint(equalTo: previous.widthAnchor, multiplier: weight / previousWeight).isActive = true
-                    }
-                    previous = button
-                    previousWeight = weight
-                }
-                if row == 1 && inputMode == .alphabet {
-                    let spacer = UIView()
-                    rowStack.addArrangedSubview(spacer)
-                    spacer.widthAnchor.constraint(equalTo: rootStack.widthAnchor, multiplier: 0.045).isActive = true
-                }
-                continue // 変更: addArrangedSubview は上へ移動
-            }
-            var cells: [UIView] = []
-            for column in 0..<KeyLayout.columnCount {
-                if let def = rowKeys.first(where: { $0.column == column }) {
-                    let button = FlickKeyButton(keyDefinition: def)
-                    button.delegate = self
-                    wireGlobe(button)
-                    button.hapticsEnabled = hapticsEnabled
-                    button.displaysKatakana = inputMode == .katakana
-                    if case .backspace = def.action { button.isRepeatable = true }
-                    keyButtons.append(button)
-                    cells.append(button)
-                } else {
-                    let spacer = UIView()
-                    spacer.isUserInteractionEnabled = false
-                    cells.append(spacer)
-                }
-                rowStack.addArrangedSubview(cells[column])
-            }
-            for column in 0..<cells.count where column != 1 {
-                cells[column].widthAnchor.constraint(equalTo: cells[1].widthAnchor,
-                    multiplier: column == 0 || column == 4 ? 0.82 : 1).isActive = true
-            }
+            rowStack.spacing = 0
+            rowStack.semanticContentAttribute = .forceLeftToRight
             rootStack.addArrangedSubview(rowStack)
+
+            // The second QWERTY row sits exactly half a key in from each side.
+            let indented = row == 1 && inputMode == .alphabet
+            if indented { addHalfKey(to: rowStack) }
+            var first: (button: FlickKeyButton, weight: CGFloat)?
+            for def in adaptedRow(layout.filter { $0.row == row }) {
+                let button = FlickKeyButton(keyDefinition: def)
+                button.delegate = self
+                button.usesCompactCaps = !usesKanaGrid
+                button.hapticsEnabled = hapticsEnabled
+                button.displaysKatakana = inputMode == .katakana
+                button.isRepeatable = def.action == .backspace
+                button.accessibilityIdentifier = "keyboard.key.\(inputMode.rawValue).\(def.row).\(def.column)"
+                wireGlobe(button)
+                keyButtons.append(button)
+                rowStack.addArrangedSubview(button)
+                let weight = keyWeight(def)
+                if let first {
+                    button.widthAnchor.constraint(equalTo: first.button.widthAnchor,
+                                                  multiplier: weight / first.weight).isActive = true
+                } else {
+                    first = (button, weight)
+                }
+            }
+            if indented { addHalfKey(to: rowStack) }
         }
         updateKeyLabels()
+        // The globe and field shortcuts can change without a bounds change.
+        // Ask the owner of the grid anchors to reflow the replacement rows.
+        setNeedsLayout()
+    }
+
+    private func addHalfKey(to row: UIStackView) {
+        let spacer = UIView()
+        spacer.isUserInteractionEnabled = false
+        row.addArrangedSubview(spacer)
+        spacer.widthAnchor.constraint(equalTo: rootStack.widthAnchor, multiplier: 0.05).isActive = true
     }
 
     private func applyHapticsSetting() {
@@ -550,7 +733,6 @@ final class KeyboardView: UIView {
 
     /// キー定義 + フリック方向を delegate 通知へ変換する。
     private func handle(_ def: KeyDefinition, direction: FlickDirection) {
-        NSLog("[MFK] handle action=\(def.action) dir=\(direction)") // 追加: キー押下→アクション解釈のデバッグ
         switch def.action {
         case let .kana(id):
             emitKana(kanaKeyID: id, direction: direction)
@@ -564,10 +746,19 @@ final class KeyboardView: UIView {
 
         case .shift:
             let now = ProcessInfo.processInfo.systemUptime
-            if now - lastShiftTap < 0.35 { capsLocked = true; shiftEnabled = true }
-            else { capsLocked = false; shiftEnabled.toggle() }
+            if capsLocked {
+                capsLocked = false
+                shiftEnabled = false
+                lastShiftTap = -.infinity
+            } else if now - lastShiftTap < 0.35 {
+                capsLocked = true
+                shiftEnabled = true
+                lastShiftTap = -.infinity
+            } else {
+                shiftEnabled.toggle()
+                lastShiftTap = now
+            }
             manualShift = true
-            lastShiftTap = now
             updateKeyLabels()
 
         case .toggleDakuten:
