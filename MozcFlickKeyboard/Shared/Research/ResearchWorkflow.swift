@@ -34,10 +34,11 @@ public struct ResearchWorkflowEvent: Codable {
     public let occurred_at: Date
     public let kind: String
     public let payload: [String: ResearchValue]
-    public init(kind: String, payload: [String: ResearchValue], at: Date = Date(), id: String = UUID().uuidString) {
+    public init(kind: String, payload: [String: ResearchValue], at: Date = Date(),
+                id: String = UUID().uuidString, participantID: String? = nil) {
         self.schema_version = "research-v2"
         self.kind = kind; self.payload = payload; self.occurred_at = at; self.event_id = id
-        self.participant_id = NarrativeState().participantID
+        self.participant_id = participantID ?? NarrativeState().participantID
     }
 }
 
@@ -68,10 +69,17 @@ public enum ResearchWorkflow {
     public static func emit(kind: String, payload: [String: ResearchValue], at: Date = Date(), id: String = UUID().uuidString) -> Bool {
         guard kind != "place_visit" else { return false }
         let e = ResearchWorkflowEvent(kind: kind, payload: payload, at: at, id: id)
+        return enqueue(e)
+    }
+    /// The selected task and its owner travel together even across a settings change.
+    static func enqueue(_ e: ResearchWorkflowEvent, boundTo server: String? = nil) -> Bool {
         let state = NarrativeState()
+        let base = state.backendBaseURL
+        guard state.participantID == e.participant_id, server == nil || server == base else { return false }
         let box = ResearchEventOutbox()
-        let saved = box.enqueue(e, route: "api/research/\(state.participantID)/events", id: e.event_id)
-        if saved { box.flush(baseURL: state.backendBaseURL) }
+        let saved = box.enqueue(e, route: "api/research/\(e.participant_id)/events",
+                                id: e.event_id, boundTo: server)
+        if saved { box.flush(baseURL: base) }
         return saved
     }
     @discardableResult
@@ -102,7 +110,10 @@ public enum ResearchWorkflow {
         let id = "answer-annotation-" + q.id
         if q.kind == .placeCheck || q.kind == .taskCheck {
             guard let body = contextAnswer(q, value: value) else { return false }
-            saved = emit(kind: "context_label", payload: body, id: "context-answer-" + q.id)
+            let event = ResearchWorkflowEvent(kind: "context_label", payload: body,
+                                              id: "context-answer-" + q.id, participantID: q.participantID)
+            let server = q.kind == .taskCheck && q.unclassifiedTaskIDs != nil ? NarrativeState().backendBaseURL : nil
+            saved = enqueue(event, boundTo: server)
         } else if q.kind == .weatherMood || q.kind == .morningMood {
             var body: [String: ResearchValue] = ["weather": .string(value)]
             if q.context.externalTrigger == "server-v2" { body["question_id"] = .string(q.id) }
@@ -143,7 +154,19 @@ public extension PendingQuestion {
 }
 
 public enum ResearchPresentation {
-    private struct Display: Codable { let id: String; let at: Date; let intervention: Bool }
+    struct Display: Codable {
+        let id: String
+        let at: Date
+        let intervention: Bool
+        // Scheduling is not the same as showing the actionable keyboard UI.
+        // Missing on old, already-counted displays: do not replay those.
+        var notificationOnly: Bool? = nil
+
+        func canContinueInKeyboard(_ q: PendingQuestion) -> Bool {
+            notificationOnly == true && id == q.id && q.kind == .taskCheck
+                && q.context.externalTrigger == "server-v2" && q.unclassifiedTaskIDs != nil
+        }
+    }
     private static var displays: [Display] {
         get {
             guard let data = UserDefaults(suiteName: AppConfig.appGroupID)?.data(forKey: "research.displays"),
@@ -158,20 +181,33 @@ public enum ResearchPresentation {
         canShow(q, now: now, allowingRedisplay: false)
     }
     /// 追加: 呼び出し側が直前の未回答currentStateと確認した場合だけ、既存表示の続きとして再表示を許す。
-    public static func canShow(_ q: PendingQuestion, now: Date, allowingRedisplay: Bool) -> Bool {
+    public static func canShow(_ q: PendingQuestion, now: Date, allowingRedisplay: Bool,
+                               continuingScheduledTask: Bool = false) -> Bool {
         let p = WorkflowPreferences.current
         guard NarrativeState().narrativeEnabled, q.expiresAt.map({ $0 > now }) ?? true else { return false }
         guard (q.kind != .breakCheck && !q.isAdaptiveSupport) || p.interventionsEnabled else { return false }
         let today = displays.filter { ResearchClock.calendar.isDate($0.at, inSameDayAs: now) }
+        if continuingScheduledTask, today.contains(where: { $0.canContinueInKeyboard(q) }) { return true }
         if allowingRedisplay, q.kind == .currentState, today.contains(where: { $0.id == q.id }) { return true }
         guard !today.contains(where: { $0.id == q.id }), today.count < p.dailyLimit else { return false }
         if q.kind == .breakCheck && today.filter({ $0.intervention }).count >= p.interventionLimit { return false }
         if q.isAdaptiveSupportFollowup { return true }
         return today.last.map { now.timeIntervalSince($0.at) >= Double(p.gapMinutes) * 60 } ?? true
     }
-    public static func record(_ q: PendingQuestion, now: Date = Date()) {
-        guard !displays.contains(where: { $0.id == q.id }) else { return }
-        var list = displays; list.append(Display(id: q.id, at: now, intervention: q.kind == .breakCheck)); displays = list
+    static func recording(_ q: PendingQuestion, in existing: [Display], now: Date, notificationOnly: Bool) -> [Display] {
+        var list = existing
+        if let i = list.firstIndex(where: { $0.id == q.id }) {
+            guard !notificationOnly, list[i].notificationOnly == true else { return existing }
+            list[i].notificationOnly = false
+        } else {
+            list.append(Display(id: q.id, at: now, intervention: q.kind == .breakCheck,
+                                notificationOnly: notificationOnly))
+        }
+        return list
+    }
+
+    public static func record(_ q: PendingQuestion, now: Date = Date(), notificationOnly: Bool = false) {
+        displays = recording(q, in: displays, now: now, notificationOnly: notificationOnly)
     }
 }
 

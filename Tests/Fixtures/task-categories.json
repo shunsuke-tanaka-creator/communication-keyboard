@@ -1,0 +1,69 @@
+{
+  "question": {
+    "id": "test-q1",
+    "participantID": "keyboard-test",
+    "kind": "taskCheck",
+    "prompt": "今のタスクはどれですか？ 拠点が変わっても同じ作業なら同じタスクです。 説明から判断できなければ『わからない』を選んでください。",
+    "options": [
+      {
+        "label": "新しいタスク",
+        "value": "task_42f85471af110869"
+      },
+      {
+        "label": "わからない",
+        "value": "unknown"
+      }
+    ],
+    "allowFreeText": false,
+    "eventType": "context:task",
+    "detectedAt": "2026-11-18T12:00:00.000+09:00",
+    "questionShownAt": null,
+    "snoozeCount": 0,
+    "expiresAt": "2026-11-18T12:30:00.000+09:00",
+    "context": {
+      "time_of_day": "afternoon",
+      "typing_active": false,
+      "calendar_busy": false,
+      "external_trigger": "server-v2"
+    },
+    "unclassifiedTaskIDs": [
+      "task_42f85471af110869"
+    ]
+  },
+  "list": {
+    "participantID": "keyboard-test",
+    "tasks": [
+      {
+        "id": "task_42f85471af110869",
+        "description": "デスクワーク（#5A2222）・前回11月18日の12時に確認した作業",
+        "activity": "desk_work"
+      }
+    ]
+  },
+  "catalog": {
+    "desk_work": "デスクワーク",
+    "meeting": "会議・打合せ",
+    "study": "勉強・研究",
+    "cooking": "料理",
+    "cleaning": "掃除",
+    "laundry": "洗濯",
+    "shopping": "買い物",
+    "meal": "食事",
+    "bath": "入浴",
+    "toilet": "トイレ",
+    "dressing": "身支度",
+    "relax": "くつろぎ",
+    "nap": "仮眠",
+    "sleep_prep": "就寝準備",
+    "video": "テレビ・動画",
+    "game": "ゲーム",
+    "reading": "読書",
+    "sns": "スマホ・SNS",
+    "walk": "散歩",
+    "commute": "通勤・通学",
+    "errand": "用事",
+    "family": "家族と",
+    "friends": "友人と",
+    "call": "通話"
+  }
+}

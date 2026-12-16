@@ -3,21 +3,46 @@ import CryptoKit
 
 /// One durable file per event. An ACK removes only that event, never concurrently queued answers.
 public final class ResearchEventOutbox {
-    private struct Entry: Codable { let route: String; let body: Data }
+    private struct Entry: Codable {
+        let route: String
+        let body: Data
+        let destination: Data? // Older entries are unbound, as before.
+    }
     private static var directory: URL? {
         AppConfig.sharedContainerURL?.appendingPathComponent("Library/Application Support/ResearchOutbox", isDirectory: true)
     }
     private let storageDirectory: URL?
-    public init(directory: URL? = nil) { storageDirectory = directory ?? Self.directory }
+    private let session: URLSession
+
+    public convenience init(directory: URL? = nil) {
+        self.init(directory: directory, session: .shared)
+    }
+
+    init(directory: URL?, session: URLSession) {
+        self.storageDirectory = directory ?? Self.directory
+        self.session = session
+    }
+
+    private static func destination(_ base: String) -> Data {
+        let root = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = root.hasSuffix("/") ? String(root.dropLast()) : root
+        return Data(SHA256.hash(data: Data(normalized.utf8)))
+    }
 
     @discardableResult
-    public func enqueue<T: Encodable>(_ event: T, route: String, id: String) -> Bool {
+    public func enqueue<T: Encodable>(_ event: T, route: String, id: String,
+                                      boundTo base: String? = nil) -> Bool {
         guard let directory = storageDirectory else { return false }
         do {
             let body = try NarrativeJSON.encoder.encode(event)
-            let hash = SHA256.hash(data: Data((route + id).utf8)).map { String(format: "%02x", $0) }.joined()
+            let entry = Entry(route: route, body: body, destination: base.map(Self.destination))
+            // Different servers can issue the same question ID. Do not let an
+            // answer on one server overwrite another server's offline file.
+            var key = Data((route + id).utf8)
+            if let destination = entry.destination { key.append(destination) }
+            let hash = SHA256.hash(data: key).map { String(format: "%02x", $0) }.joined()
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try JSONEncoder().encode(Entry(route: route, body: body)).write(to: directory.appendingPathComponent(hash + ".json"), options: .atomic)
+            try JSONEncoder().encode(entry).write(to: directory.appendingPathComponent(hash + ".json"), options: .atomic)
             return true
         } catch { return false }
     }
@@ -47,6 +72,12 @@ public final class ResearchEventOutbox {
             else { completion(false) }
             return
         }
+        // A task ID belongs to one participant on one research server. Keep
+        // its pending file for that server, without blocking unrelated events.
+        if let bound = entry.destination, bound != Self.destination(root.absoluteString) {
+            send(files, index: index + 1, root: root) { _ in completion(false) }
+            return
+        }
         // Quarantine previously queued GPS visits locally; never upload them after upgrading.
         if let old = try? JSONSerialization.jsonObject(with: entry.body) as? [String: Any],
            old["kind"] as? String == "place_visit" {
@@ -58,7 +89,7 @@ public final class ResearchEventOutbox {
         request.httpMethod = "POST"
         request.httpBody = entry.body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        URLSession.shared.dataTask(with: request) { [self] _, response, error in
+        session.dataTask(with: request) { [self] _, response, error in
             guard error == nil, let response = response as? HTTPURLResponse else { completion(false); return }
             if ResearchPersistence.isPermanentHTTPFailure(response.statusCode) {
                 guard ResearchPersistence.quarantine(file, reason: String(response.statusCode), expected: data) else { completion(false); return }

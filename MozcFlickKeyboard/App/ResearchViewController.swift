@@ -94,6 +94,7 @@ final class ResearchViewController: UITableViewController {
     }
     private func show(_ candidate: ProposalCandidate) {
         guard presentedViewController == nil, state.narrativeEnabled else { return }
+        if !candidate.isPreview && candidate.question.isStaleTaskCheck(in: state) { return }
         if !candidate.isPreview && candidate.question.isAdaptiveSupport && !WorkflowPreferences.current.interventionsEnabled { return }
         var q = candidate.question; q.questionShownAt = Date()
         self.candidate = ProposalCandidate(question: q, isPreview: candidate.isPreview)
@@ -137,6 +138,12 @@ final class ResearchViewController: UITableViewController {
             tableView.reloadData()
             return true
         }
+        if q.isStaleTaskCheck(in: state) {
+            self.candidate = nil
+            status = "この質問の受付は終了しました。"
+            tableView.reloadData()
+            return true
+        }
         guard ResearchWorkflow.annotate(q, value: value),
               NarrativeRepositoryHub(baseURL: state.backendBaseURL).save(NarrativeEvent.make(from: q,
             answer: QuestionAnswer(label: value, freeText: text), typing: nil, answeredAt: Date(), source: "parent_app")) else {
@@ -144,6 +151,7 @@ final class ResearchViewController: UITableViewController {
             tableView.reloadData()
             return false
         }
+        if q.kind == .taskCheck { state.markAnsweredRequest(q.id) }
         self.candidate = nil; status = "回答を保存しました。"; tableView.reloadData()
         return true
     }

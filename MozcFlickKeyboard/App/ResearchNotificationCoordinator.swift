@@ -76,7 +76,8 @@ final class ResearchNotificationCoordinator: NSObject, UNUserNotificationCenterD
         let state = NarrativeState()
         ResearchEventOutbox().flush(baseURL: state.backendBaseURL) { _ in
             ResearchAPIClient(baseURL: state.backendBaseURL).fetchPendingQuestion(participantID: state.participantID) { q in
-                guard let q = q, ResearchPresentation.canShow(q), let data = try? NarrativeJSON.encoder.encode(q) else {
+                guard let q = q, !q.isStaleTaskCheck(in: state), ResearchPresentation.canShow(q),
+                      let data = try? NarrativeJSON.encoder.encode(q) else {
                     self.polling = false; completion(true); return
                 }
                 let content = UNMutableNotificationContent()
@@ -87,7 +88,14 @@ final class ResearchNotificationCoordinator: NSObject, UNUserNotificationCenterD
                     trigger: UNTimeIntervalNotificationTrigger(timeInterval: 5, repeats: false))
                 UNUserNotificationCenter.current().add(request) { error in
                     DispatchQueue.main.async {
-                        if error == nil { ResearchPresentation.record(q); ResearchWorkflow.questionState(q, "scheduled") }
+                        if error == nil {
+                            if q.isStaleTaskCheck(in: state) {
+                                UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [request.identifier])
+                            } else {
+                                ResearchPresentation.record(q, notificationOnly: true)
+                                ResearchWorkflow.questionState(q, "scheduled")
+                            }
+                        }
                         self.polling = false; completion(error == nil)
                     }
                 }
@@ -98,7 +106,7 @@ final class ResearchNotificationCoordinator: NSObject, UNUserNotificationCenterD
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         if let data = notification.request.content.userInfo["question"] as? Data,
            let q = try? NarrativeJSON.decoder.decode(PendingQuestion.self, from: data),
-           NarrativeState().narrativeEnabled,
+           NarrativeState().narrativeEnabled, !q.isStaleTaskCheck(in: NarrativeState()),
            (q.kind != .breakCheck && !q.isAdaptiveSupport) || WorkflowPreferences.current.interventionsEnabled,
            q.expiresAt.map({ $0 > Date() }) ?? true {
             ResearchWorkflow.questionState(q, "shown"); completionHandler([.banner, .list])
@@ -107,7 +115,9 @@ final class ResearchNotificationCoordinator: NSObject, UNUserNotificationCenterD
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         DispatchQueue.main.async {
-            if let data = response.notification.request.content.userInfo["question"] as? Data {
+            if let data = response.notification.request.content.userInfo["question"] as? Data,
+               let q = try? NarrativeJSON.decoder.decode(PendingQuestion.self, from: data),
+               !q.isStaleTaskCheck(in: NarrativeState()) {
                 UserDefaults(suiteName: AppConfig.appGroupID)?.set(data, forKey: "research.notificationQuestion")
                 NotificationCenter.default.post(name: Self.openQuestion, object: nil)
             }

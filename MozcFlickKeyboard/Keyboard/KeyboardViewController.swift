@@ -109,6 +109,8 @@ final class KeyboardViewController: UIInputViewController {
 
     /// 追加: いまバナーに表示中の質問（回答保存で参照）。
     private var currentCandidate: ProposalCandidate?
+    private var presentationSession = UUID()
+    private var taskServer: String?
     private var currentPending: PendingQuestion? { currentCandidate?.question }
     private var assessmentStartedAt: Date?
     private var assessmentIntervals: [(Date, Date)] = []
@@ -176,7 +178,11 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillAppear(animated)
         applySettings()
         refreshInputTraits()
-        if currentPending?.expiresAt.map({ $0 <= Date() }) ?? false { dismissBanner() }
+        if let pending = currentPending,
+           (pending.expiresAt.map { $0 <= Date() } ?? false) ||
+           (currentCandidate?.isPreview == false && !canAnswerTask(pending)) {
+            dismissBanner()
+        }
         updateInfoBar()
         startCheckTimer() // 追加: 表示中は1分間隔で予定を再判定する。
         // 追加: セッション記録を有効化（プライベートモード ON のときは記録しない）。
@@ -212,6 +218,8 @@ final class KeyboardViewController: UIInputViewController {
     /// 追加: キーボードが閉じたらセッションを終了しファイルを閉じる。
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        presentationSession = UUID()
+        keyboardView.configureTaskCategories(load: nil, save: nil)
         keyboardView.dismissKeyFeedback()
         abandonComposition()
         stopCheckTimer() // 追加: 表示中のみ稼働するタイマーを止める。
@@ -266,6 +274,13 @@ final class KeyboardViewController: UIInputViewController {
         // チェック対象なし → 従来の「次の予定」表示に戻す。
         pendingCheck = nil
         keyboardView.clearCheckPrompt()
+        // The same, unexpired question can resume after the keyboard was hidden
+        // or a safety check took the footer. It is not a new display or budget slot.
+        if let q = currentPending, q.kind == .taskCheck, q.unclassifiedTaskIDs != nil,
+           currentCandidate?.isPreview == false {
+            if !canAnswerTask(q) { dismissBanner() }
+            else if !keyboardView.isAskingForTask { keyboardView.showQuestion(q) }
+        }
         var next: ScheduleItem?
         for item in items {
             guard let m = item.minutes, m >= nowMinutes else { continue } // 過去はスキップ
@@ -464,8 +479,44 @@ final class KeyboardViewController: UIInputViewController {
         // 使えず AVAudioSession/CHHapticEngine のエラーログを吐き続ける。hasFullAccess で抑制する。
         let haptics = hasFullAccess
         keyboardView.toolsAvailable = hasFullAccess
+        configureTaskCategories()
         NSLog("[MFK] applySettings hasFullAccess=\(hasFullAccess) haptics=\(haptics)") // 追加: Full Access 判定のデバッグ
         keyboardView.applySettings(toggleInput: toggle, flickOnly: flickOnly, haptics: haptics)
+    }
+
+    private var taskCategoriesEnabled: Bool {
+        hasFullAccess && narrativeState.narrativeEnabled && narrativeState.proposalDataSource == .actual
+            && !(sharedDefaults?.bool(forKey: SettingsKeys.privateModeEnabled) ?? false)
+            && TaskCategoryTarget.validOwner(narrativeState.participantID)
+    }
+
+    private func canAnswerTask(_ q: PendingQuestion) -> Bool {
+        q.kind != .taskCheck || (taskCategoriesEnabled && !q.isStaleTaskCheck(in: narrativeState)
+                                 && taskServer == narrativeState.backendBaseURL)
+    }
+
+    private func configureTaskCategories() {
+        let owner = narrativeState.participantID
+        let base = narrativeState.backendBaseURL
+        guard taskCategoriesEnabled, ResearchAPIClient(baseURL: base).isConfigured else {
+            keyboardView.configureTaskCategories(load: nil, save: nil)
+            return
+        }
+        let active = { [weak self] in
+            guard let self else { return false }
+            return self.taskCategoriesEnabled && self.narrativeState.participantID == owner
+                && self.narrativeState.backendBaseURL == base && self.pendingCheck == nil
+                && self.currentPending == nil && !self.researchInputMode
+        }
+        keyboardView.configureTaskCategories(load: { done in
+            guard active() else { done(nil); return }
+            ResearchAPIClient(baseURL: base).fetchTaskCategories(participantID: owner) { tasks in
+                done(active() ? tasks : nil)
+            }
+        }, save: { task, code in
+            guard active(), task.participantID == owner else { return false }
+            return task.save(activity: code, server: base)
+        })
     }
 
     // MARK: - 反映ヘルパ
@@ -568,9 +619,15 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         // 追加: サーバーの最新質問1件を取りに行く（応答は main で返る）。
-        client.fetchProposal(participantID: narrativeState.participantID,
-                             source: narrativeState.proposalDataSource) { [weak self] candidate in
-            guard let self else { return }
+        let session = presentationSession
+        let owner = narrativeState.participantID
+        let source = narrativeState.proposalDataSource
+        let base = narrativeState.backendBaseURL
+        client.fetchProposal(participantID: owner, source: source) { [weak self] candidate in
+            guard let self, self.presentationSession == session,
+                  self.narrativeState.participantID == owner, self.narrativeState.proposalDataSource == source,
+                  self.narrativeState.backendBaseURL == base, self.narrativeState.narrativeEnabled,
+                  self.hasFullAccess, self.pendingCheck == nil else { return }
             guard self.currentPending == nil, !self.researchInputMode else { return } // 追加: 待っている間に表示された場合は出さない
             if let candidate {
                 let now = Date()
@@ -587,6 +644,8 @@ final class KeyboardViewController: UIInputViewController {
     /// 追加: サーバー実質問にも、回答済みID・種別snooze・現在状態の3時間抑止を適用する。
     private func canShowServerQuestion(_ question: PendingQuestion, now: Date) -> Bool {
         guard !narrativeState.hasAnsweredRequest(question.id) else { return false }
+        if question.kind == .taskCheck,
+           !taskCategoriesEnabled || question.isStaleTaskCheck(in: narrativeState, now: now) { return false }
         if let until = narrativeState.snoozeUntil(kind: question.kind), now < until { return false }
         let isLastCurrentState = question.kind == .currentState && narrativeState.lastRequestID == question.id
         if question.kind == .currentState, !question.isAdaptiveSupport, !isLastCurrentState,
@@ -595,7 +654,8 @@ final class KeyboardViewController: UIInputViewController {
             return false
         }
         // 変更: 直前の未回答currentStateは前回表示の続きとして扱い、表示予算を再消費しない。
-        return ResearchPresentation.canShow(question, now: now, allowingRedisplay: isLastCurrentState)
+        return ResearchPresentation.canShow(question, now: now, allowingRedisplay: isLastCurrentState,
+                                            continuingScheduledTask: true)
     }
 
     /// 追加: Full Access時に、プライベートモードと質問設定を観測報告する。
@@ -634,6 +694,7 @@ final class KeyboardViewController: UIInputViewController {
             if p.context.externalTrigger == "server-v2" { ResearchWorkflow.questionState(p, "shown") }
             if p.adaptiveAssessmentTitle == nil { narrativeState.markShown(kind: p.kind, at: now) }
         }
+        taskServer = p.kind == .taskCheck && !candidate.isPreview ? narrativeState.backendBaseURL : nil
         currentCandidate = ProposalCandidate(question: p, isPreview: candidate.isPreview)
         keyboardView.showQuestion(p, isPreview: candidate.isPreview) // 追加: プレビュー表示を明示
         NSLog("[MFK-Narrative] question shown kind=\(p.kind.rawValue) eventType=\(p.eventType)") // 追加: デバッグ
@@ -727,6 +788,7 @@ final class KeyboardViewController: UIInputViewController {
             dismissBanner()
             return
         }
+        guard canAnswerTask(pending) else { dismissBanner(); return }
         let now = Date() // 追加: 基準時刻
         narrativeState.markSnoozed(kind: pending.kind, until: now.addingTimeInterval(NarrativeConfig.snoozeInterval)) // 追加: snooze 記録
         NSLog("[MFK-Narrative] snooze kind=\(pending.kind.rawValue)") // 追加: デバッグ
@@ -742,6 +804,7 @@ final class KeyboardViewController: UIInputViewController {
             dismissBanner()
             return
         }
+        guard canAnswerTask(pending) else { dismissBanner(); return }
         let now = Date() // 追加: 回答時刻
         let typing = typingMetrics.snapshot(now: now) // 追加: 打鍵特徴（本文なし）
         var event = NarrativeEvent.make(from: pending, answer: answer, typing: typing, answeredAt: now) // 追加: イベント生成
@@ -763,7 +826,13 @@ final class KeyboardViewController: UIInputViewController {
         narrativeState.updateTypingBaseline(with: typing) // 追加: 打鍵ベースライン更新
 
         consumeManualEventsIfNeeded(for: pending) // 追加: 外出/帰宅由来なら手動イベントを消費
-        dismissBanner() // 追加: バナーを閉じる
+        let confirmed = currentCandidate
+        dismissBanner() // Restore typing first, regardless of classification.
+        if pending.kind == .taskCheck, let confirmed, confirmed.question.id == pending.id,
+           let value = answer.label, taskCategoriesEnabled, pendingCheck == nil {
+            keyboardView.offerTaskCategory(confirmed: confirmed, value: value,
+                                           owner: narrativeState.participantID, now: now)
+        }
     }
 
     private func showResearchSaveFailure() {
@@ -789,6 +858,7 @@ final class KeyboardViewController: UIInputViewController {
     private func dismissBanner() {
         if let start = assessmentStartedAt { assessmentIntervals.append((start, Date())) }
         assessmentStartedAt = nil
+        taskServer = nil
         currentCandidate = nil // 追加: 表示中質問とプレビュー性を解除
         researchInputMode = false // 追加: 研究入力を確実に解除
         researchDraft = "" // 追加: 下書きを消す

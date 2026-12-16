@@ -202,15 +202,46 @@ final class KeyboardView: UIView {
 
     /// 追加: 最下層に表示する情報バー（文言ラベル + チェックボタン + 記録・情報メニュー）。入力欄には書かず表示のみ。
     private let toolsButton = UIButton(type: .system)
+    private let taskCategoryButton = UIButton(type: .system)
+    private let laterButton = UIButton(type: .system)
+    private var categoryPromptID: UUID?
+    private var categoryReceipt: (id: UUID, previous: String?)?
+    private(set) var isAskingForTask = false
+    private var categoryMenuID = UUID()
+    private var saveCategory: TaskCategoryMenu.Save?
+    private lazy var categoryBar: UIStackView = {
+        let bar = UIStackView(arrangedSubviews: [taskCategoryButton, laterButton])
+        bar.spacing = 8
+        bar.isHidden = true
+        taskCategoryButton.showsMenuAsPrimaryAction = true
+        if #available(iOS 16.0, *) { taskCategoryButton.preferredMenuElementOrder = .fixed }
+        taskCategoryButton.titleLabel?.adjustsFontSizeToFitWidth = true
+        taskCategoryButton.titleLabel?.minimumScaleFactor = 0.75
+        taskCategoryButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        laterButton.setTitle("あとで", for: .normal)
+        laterButton.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        let minimum = laterButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 56)
+        minimum.priority = UILayoutPriority(999) // allow the entire hidden stack to collapse
+        minimum.isActive = true
+        laterButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            if self.isAskingForTask { self.onQuestionSnooze?() }
+            else { self.dismissTaskCategory() }
+        }, for: .touchUpInside)
+        return bar
+    }()
     private let overlayGlobe = OverlayGlobeButton(type: .system)
     private var displayedResult = ConversionResult.empty
     private var englishCandidates: [ConversionCandidate] = []
     var toolsAvailable = true {
-        didSet { toolsButton.isEnabled = toolsAvailable && surface == .typing }
+        didSet {
+            toolsButton.isEnabled = toolsAvailable && surface == .typing && !isAskingForTask
+            if !toolsAvailable { configureTaskCategories(load: nil, save: nil) }
+        }
     }
 
     private lazy var infoBar: UIStackView = {
-        let s = UIStackView(arrangedSubviews: [overlayGlobe, infoLabel, checkButton, toolsButton])
+        let s = UIStackView(arrangedSubviews: [overlayGlobe, infoLabel, categoryBar, checkButton, toolsButton])
         s.axis = .horizontal
         s.spacing = 8
         s.alignment = .center
@@ -295,10 +326,7 @@ final class KeyboardView: UIView {
         toolsButton.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
         toolsButton.accessibilityLabel = "記録・情報"
         toolsButton.showsMenuAsPrimaryAction = true
-        toolsButton.menu = UIMenu(children: [
-            UIAction(title: "記録", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in self?.onRecordTap?() },
-            UIAction(title: "情報", image: UIImage(systemName: "info.circle")) { [weak self] _ in self?.onInfoTap?() }
-        ])
+        configureTaskCategories(load: nil, save: nil)
         toolsButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
 
         candidateBar.translatesAutoresizingMaskIntoConstraints = false
@@ -401,6 +429,7 @@ final class KeyboardView: UIView {
             footerHeight, footerMinimum, globeWidth,
             overlayGlobe.heightAnchor.constraint(equalTo: infoBar.heightAnchor),
             toolsButton.heightAnchor.constraint(equalTo: infoBar.heightAnchor),
+            categoryBar.heightAnchor.constraint(equalTo: infoBar.heightAnchor),
             checkButton.heightAnchor.constraint(equalTo: infoBar.heightAnchor),
         ])
 
@@ -536,14 +565,132 @@ final class KeyboardView: UIView {
         updateOverlayGlobe()
     }
 
+    /// Add the optional edit path only for a configured, writable research session.
+    func configureTaskCategories(load: TaskCategoryMenu.Load?, save: TaskCategoryMenu.Save?) {
+        dismissTaskCategory()
+        clearCategoryReceipt()
+        let revision = UUID()
+        categoryMenuID = revision
+        saveCategory = save
+        var items: [UIMenuElement] = [
+            UIAction(title: "記録", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in self?.onRecordTap?() }
+        ]
+        if let load, let save {
+            let sessions = UIDeferredMenuElement.uncached { [weak self] done in
+                guard let self, self.categoryMenuID == revision else { done([]); return }
+                load { [weak self] tasks in
+                    guard let self, self.categoryMenuID == revision else { done([]); return }
+                    done(TaskCategoryMenu.history(tasks) { [weak self] target, code in
+                        guard let self, self.categoryMenuID == revision, self.toolsButton.isEnabled,
+                              self.checkButton.isHidden else { return }
+                        self.dismissTaskCategory()
+                        self.categoryResult(save(target, code), code: code, tag: target.displayTag)
+                    })
+                }
+            }
+            items.append(UIMenu(title: "作業の分類", image: UIImage(systemName: "tag"), children: [sessions]))
+        }
+        if #available(iOS 16.0, *) { toolsButton.preferredMenuElementOrder = .fixed }
+        toolsButton.accessibilityLabel = items.count > 1 ? "記録・作業の分類・情報" : "記録・情報"
+        items.append(UIAction(title: "情報", image: UIImage(systemName: "info.circle")) { [weak self] _ in self?.onInfoTap?() })
+        toolsButton.menu = UIMenu(children: items)
+    }
+
+    /// The identity question is passive too. Long histories scroll in the native
+    /// menu; on a compact phone the user never has to scroll just to defer.
+    private func askForTask(_ question: PendingQuestion) {
+        dismissTaskCategory()
+        let promptID = UUID()
+        categoryPromptID = promptID
+        isAskingForTask = true
+        toolsButton.isEnabled = false // the ordinary question already owns this slot
+        UIView.performWithoutAnimation {
+            taskCategoryButton.setTitle("今のタスクは？", for: .normal)
+            taskCategoryButton.layoutIfNeeded()
+        }
+        taskCategoryButton.accessibilityHint = question.prompt
+        laterButton.accessibilityHint = "タスクの確認をあとにします"
+        taskCategoryButton.menu = UIMenu(title: question.prompt, children: question.options.map { option in
+            let text = TaskCategoryMenu.caption(option.label, key: option.value)
+            return UIAction(title: text.title, subtitle: text.subtitle) { [weak self] _ in
+                guard let self, self.categoryPromptID == promptID else { return }
+                self.onQuestionOption?(option)
+            }
+        })
+        infoLabel.isHidden = true
+        categoryBar.isHidden = false
+    }
+
+    /// Only the existing footer changes. Keys, candidates, marked text and the
+    /// next-keyboard switch remain usable whether or not a category is chosen.
+    func offerTaskCategory(confirmed candidate: ProposalCandidate, value: String, owner: String, now: Date = Date()) {
+        dismissTaskCategory()
+        guard toolsAvailable, surface == .typing, checkButton.isHidden, let save = saveCategory,
+              let target = TaskCategoryTarget(confirmed: candidate, value: value, owner: owner, now: now),
+              let expiry = candidate.question.expiresAt else { return }
+        let promptID = UUID()
+        categoryPromptID = promptID
+        UIView.performWithoutAnimation {
+            taskCategoryButton.setTitle("作業の種類を選ぶ", for: .normal)
+            taskCategoryButton.layoutIfNeeded()
+        }
+        taskCategoryButton.accessibilityHint = "分類はあとから変更できます"
+        laterButton.accessibilityHint = "作業は未分類のまま記録されます"
+        let title = "\(target.title)（\(target.displayTag)）"
+        taskCategoryButton.menu = UIMenu(title: title, children: TaskCategoryMenu.choices(for: target) { [weak self] code in
+            guard let self, self.categoryPromptID == promptID else { return }
+            self.dismissTaskCategory()
+            self.categoryResult(save(target, code), code: code, tag: target.displayTag)
+        })
+        infoLabel.isHidden = true
+        categoryBar.isHidden = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + expiry.timeIntervalSince(now)) { [weak self] in
+            if self?.categoryPromptID == promptID { self?.dismissTaskCategory() }
+        }
+    }
+
+    func dismissTaskCategory() {
+        guard categoryPromptID != nil else { return }
+        categoryPromptID = nil
+        isAskingForTask = false
+        toolsButton.isEnabled = toolsAvailable && surface == .typing
+        taskCategoryButton.menu = nil
+        categoryBar.isHidden = true
+        infoLabel.isHidden = false
+    }
+
+    private func categoryResult(_ saved: Bool, code: String, tag: String) {
+        let label = ResearchActivityCatalog.categories.lazy.flatMap(\.activities).first { $0.value == code }?.label
+        let success = label.map { "\($0)（\(tag)）で保存しました" } ?? "\(tag) を未分類に戻しました"
+        let message = saved ? success : "分類を保存できませんでした。メニューから再試行できます"
+        // A rapid second edit should replace the first receipt, not restore it
+        // later as if it were the user's schedule.
+        clearCategoryReceipt()
+        let id = UUID()
+        categoryReceipt = (id, infoLabel.text)
+        infoLabel.text = message
+        UIAccessibility.post(notification: .announcement, argument: message)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            if self?.categoryReceipt?.id == id { self?.clearCategoryReceipt() }
+        }
+    }
+
+    private func clearCategoryReceipt() {
+        guard let receipt = categoryReceipt else { return }
+        categoryReceipt = nil
+        infoLabel.text = receipt.previous
+    }
+
     /// 追加: 最下層の情報バーに文言を設定する（表示のみ）。
     func setInfoText(_ text: String) {
+        categoryReceipt = nil
         infoLabel.text = text
     }
 
     /// 追加: 安否確認のチェック表示にする（質問文 + チェックボタン表示）。
     func setCheckPrompt(_ text: String) {
-        infoLabel.text = text
+        dismissTaskCategory()
+        setInfoText(text)
         infoLabel.textColor = KeyboardAppearance.ink
         checkButton.isHidden = false
     }
@@ -555,6 +702,12 @@ final class KeyboardView: UIView {
     }
 
     func showQuestion(_ pending: PendingQuestion, isPreview: Bool = false) {
+        if !isPreview, pending.kind == .taskCheck, pending.context.externalTrigger == "server-v2",
+           pending.unclassifiedTaskIDs != nil, !pending.allowFreeText, !pending.options.isEmpty,
+           surface == .typing, checkButton.isHidden, saveCategory != nil {
+            askForTask(pending)
+            return
+        }
         questionBanner.showQuestion(pending, isPreview: isPreview)
         showSurface(.fullScreen)
     }
@@ -565,6 +718,12 @@ final class KeyboardView: UIView {
     }
 
     func hideQuestion() {
+        if surface == .typing {
+            // The in-progress conversion, including any expanded candidate list,
+            // must survive both selection and deferral of a footer prompt.
+            dismissTaskCategory()
+            return
+        }
         questionBanner.clear()
         showSurface(.typing)
     }
@@ -592,6 +751,7 @@ final class KeyboardView: UIView {
     /// grid below a full-height panel: that would give it a negative height.
     /// Returning from a 60pt draft also needs to reset the old height to zero.
     private func showSurface(_ next: Surface) {
+        if next != .typing { dismissTaskCategory() }
         let oldShortcuts = shortcuts
         let wasDraft = surface == .draft
         surface = next

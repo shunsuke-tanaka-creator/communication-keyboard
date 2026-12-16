@@ -219,6 +219,222 @@ final class KeyboardOverlayRegressionTests: XCTestCase {
         }
     }
 
+    func testTaskIdentityThenOptionalCategoryKeepsTypingAndCandidateUI() throws {
+        let host = KeyboardViewTestHost(width: 320, height: 250)
+        defer { host.close() }
+        let view = host.keyboard
+        let q = try TaskCategoryFixture.question()
+        let candidate = ProposalCandidate(question: q, isPreview: false)
+        let spy = OverlayActionSpy()
+        view.actionDelegate = spy
+        var selected = [String]()
+        var saved = [String]()
+        view.configureTaskCategories(load: { done in done([]) }, save: { task, code in
+            saved.append(task.classID + ":" + code)
+            return true
+        })
+        view.onQuestionOption = { [weak view] option in
+            selected.append(option.value)
+            view?.hideQuestion()
+            view?.offerTaskCategory(confirmed: candidate, value: option.value,
+                                    owner: q.participantID, now: q.detectedAt)
+        }
+        func chooseIdentity(_ title: String) throws {
+            let chip = try XCTUnwrap(button("今のタスクは？", in: view))
+            XCTAssertFalse(view.candidateBar.isHidden)
+            XCTAssertTrue(view.questionBanner.isHidden)
+            XCTAssertNotNil(button("あとで", in: view))
+            let actions = try XCTUnwrap(chip.menu).children.compactMap { $0 as? UIAction }
+            XCTAssertEqual(actions.map(\.title), q.options.map(\.label))
+            let action = try XCTUnwrap(actions.first { $0.title == title })
+            let trigger = UIButton(type: .system)
+            trigger.addAction(action, for: .touchUpInside)
+            trigger.sendActions(for: .touchUpInside)
+        }
+        view.update(with: result(count: 16))
+        view.showQuestion(q)
+        host.layout()
+        add(host.attachment(named: "task-01-identify"))
+        try chooseIdentity("新しいタスク")
+        host.layout()
+        let choose = try XCTUnwrap(button("作業の種類を選ぶ", in: view))
+        let later = try XCTUnwrap(button("あとで", in: view))
+        XCTAssertTrue(choose.showsMenuAsPrimaryAction)
+        XCTAssertGreaterThanOrEqual(choose.bounds.width, 100)
+        let title = try XCTUnwrap(choose.titleLabel)
+        XCTAssertEqual(title.text, "作業の種類を選ぶ")
+        XCTAssertGreaterThan(title.alpha, 0.95)
+        XCTAssertFalse(title.isHidden || title.bounds.isEmpty)
+        XCTAssertGreaterThanOrEqual(later.bounds.width, 44)
+        XCTAssertFalse(view.candidateBar.isHidden)
+        XCTAssertFalse(visible(FlickKeyButton.self, in: view).isEmpty)
+        XCTAssertTrue(view.questionBanner.isHidden)
+        XCTAssertEqual(selected, ["task_YYYY"])
+        XCTAssertTrue(saved.isEmpty)
+        add(host.attachment(named: "task-02-optional-footer-320"))
+        let menu = try XCTUnwrap(choose.menu)
+        XCTAssertEqual(menu.title, "新しいタスク（#12A731）")
+        let groups = menu.children.compactMap { $0 as? UIMenu }
+        XCTAssertEqual(groups.count, 7)
+        let actions = groups.flatMap { $0.children.compactMap { $0 as? UIAction } }
+        XCTAssertEqual(actions.count, 24)
+        let desk = try XCTUnwrap(actions.first { $0.title == "デスクワーク" })
+        let trigger = UIButton(type: .system)
+        trigger.addAction(desk, for: .touchUpInside)
+        trigger.sendActions(for: .touchUpInside)
+        trigger.sendActions(for: .touchUpInside)
+        XCTAssertEqual(saved, ["task_YYYY:desk_work"])
+        XCTAssertNil(button("作業の種類を選ぶ", in: view))
+        XCTAssertTrue(spy.events.isEmpty)
+        host.layout()
+        XCTAssertTrue(visible(UILabel.self, in: view).contains { $0.text == "デスクワーク（#12A731）で保存しました" })
+        add(host.attachment(named: "task-03-saved"))
+        let tools = try XCTUnwrap(button("記録・作業の分類・情報", in: view))
+        XCTAssertNotNil(tools.menu?.children.first { $0.title == "作業の分類" })
+        view.showQuestion(q)
+        try chooseIdentity("前回と同じ作業")
+        view.overrideUserInterfaceStyle = .dark
+        host.resize(to: CGSize(width: 390, height: 290))
+        add(host.attachment(named: "task-04-optional-footer-dark-390"))
+        try tap("あとで", in: view)
+        XCTAssertEqual(selected, ["task_YYYY", "task_XXXX"])
+        XCTAssertEqual(saved, ["task_YYYY:desk_work"])
+        XCTAssertNil(button("作業の種類を選ぶ", in: view))
+        XCTAssertTrue(spy.events.isEmpty)
+    }
+
+    func testTaskDeferralNeverInterruptsConversionOrSavesAnUnknownID() throws {
+        let host = KeyboardViewTestHost(width: 320, height: 250)
+        defer { host.close() }
+        let view = host.keyboard
+        var q = try TaskCategoryFixture.question()
+        let spy = OverlayActionSpy()
+        view.actionDelegate = spy
+        var snoozed = 0
+        var saved = 0
+        view.configureTaskCategories(load: { done in done([]) }, save: { _, _ in saved += 1; return true })
+        view.onQuestionSnooze = { [weak view] in snoozed += 1; view?.hideQuestion() }
+        view.update(with: result(count: 16))
+        host.layout()
+        try tap("候補一覧を開く", in: view.candidateBar)
+        host.layout()
+        view.showQuestion(q)
+        host.layout()
+        XCTAssertTrue(view.isAskingForTask)
+        XCTAssertFalse(view.candidateList.isHidden)
+        XCTAssertEqual(view.bounds.height, 250, accuracy: 0.5)
+        try tap("あとで", in: view)
+        host.layout()
+        XCTAssertFalse(view.isAskingForTask)
+        XCTAssertFalse(view.candidateList.isHidden)
+        XCTAssertEqual(snoozed, 1)
+        XCTAssertEqual(saved, 0)
+        XCTAssertTrue(spy.events.isEmpty)
+        view.showQuestion(q, isPreview: true)
+        XCTAssertFalse(view.isAskingForTask)
+        XCTAssertFalse(view.questionBanner.isHidden)
+        view.hideQuestion()
+        q.unclassifiedTaskIDs = nil
+        view.showQuestion(q) // old servers use the pre-existing question UI
+        XCTAssertFalse(view.isAskingForTask)
+        XCTAssertFalse(view.questionBanner.isHidden)
+    }
+
+    func testTaskFollowUpRespectsPrivacyAndSafetyChecksAndInvalidatesStaleActions() throws {
+        let host = KeyboardViewTestHost()
+        defer { host.close() }
+        let view = host.keyboard
+        let q = try TaskCategoryFixture.question()
+        var saves = 0
+        func offer(_ key: String, preview: Bool = false) {
+            view.offerTaskCategory(confirmed: ProposalCandidate(question: q, isPreview: preview),
+                                   value: key, owner: q.participantID, now: q.detectedAt)
+        }
+        offer("task_XXXX")
+        XCTAssertNil(button("作業の種類を選ぶ", in: view))
+        view.configureTaskCategories(load: { done in done(nil) }, save: { _, _ in saves += 1; return true })
+        for key in ["task_named", "task_absent", "unknown"] {
+            offer(key)
+            XCTAssertNil(button("作業の種類を選ぶ", in: view))
+        }
+        offer("task_XXXX", preview: true)
+        XCTAssertNil(button("作業の種類を選ぶ", in: view))
+        offer("task_XXXX")
+        let menu = try XCTUnwrap(button("作業の種類を選ぶ", in: view)?.menu)
+        let first = try XCTUnwrap((menu.children.first as? UIMenu)?.children.first as? UIAction)
+        view.setCheckPrompt("確認してください")
+        host.layout()
+        XCTAssertNotNil(button("チェック", in: view))
+        XCTAssertNil(button("作業の種類を選ぶ", in: view))
+        offer("task_YYYY")
+        XCTAssertNil(button("作業の種類を選ぶ", in: view))
+        view.clearCheckPrompt()
+        offer("task_YYYY")
+        let trigger = UIButton(type: .system)
+        trigger.addAction(first, for: .touchUpInside)
+        trigger.sendActions(for: .touchUpInside)
+        XCTAssertEqual(saves, 0)
+        view.toolsAvailable = false
+        XCTAssertNil(button("作業の種類を選ぶ", in: view))
+        XCTAssertNil(button("記録・作業の分類・情報", in: view))
+        XCTAssertFalse(try XCTUnwrap(button("記録・情報", in: view)).isEnabled)
+    }
+
+    func testLeavingTaskSessionRestoresScheduleNotPreviousClassification() throws {
+        let host = KeyboardViewTestHost(width: 320, height: 250)
+        defer { host.close() }
+        let view = host.keyboard
+        let q = try TaskCategoryFixture.question()
+        let candidate = ProposalCandidate(question: q, isPreview: false)
+        view.setInfoText("次の予定 12:00")
+        view.configureTaskCategories(load: { $0([]) }, save: { _, _ in true })
+        for label in ["デスクワーク", "勉強・研究"] {
+            view.offerTaskCategory(confirmed: candidate, value: "task_YYYY", owner: q.participantID,
+                                   now: q.detectedAt)
+            let menu = try XCTUnwrap(button("作業の種類を選ぶ", in: view)?.menu)
+            let actions = menu.children.compactMap { $0 as? UIMenu }.flatMap(\.children)
+            let action = try XCTUnwrap(actions.first { $0.title == label } as? UIAction)
+            let trigger = UIButton(type: .system)
+            trigger.addAction(action, for: .touchUpInside)
+            trigger.sendActions(for: .touchUpInside)
+            XCTAssertTrue(visible(UILabel.self, in: view).contains { $0.text?.hasPrefix(label) == true })
+        }
+        view.configureTaskCategories(load: nil, save: nil)
+        XCTAssertTrue(visible(UILabel.self, in: view).contains { $0.text == "次の予定 12:00" })
+    }
+
+    func testCompactConfirmedTaskTitlesKeepBothCodeAndDate() throws {
+        let list = try JSONDecoder().decode(ConfirmedTaskList.self, from: TaskCategoryFixture.server("list"))
+        let targets = try XCTUnwrap(list.targets(for: TaskCategoryFixture.owner))
+        let history = TaskCategoryMenu.history(targets) { _, _ in }
+        XCTAssertEqual(history.first?.title, "デスクワーク #5A2222")
+        XCTAssertEqual(history.first?.subtitle, "前回 11月18日 12時")
+        let custom = TaskCategoryMenu.caption("会議・打合せ（#12A731）・進捗確認", key: "task_YYYY")
+        XCTAssertEqual(custom.title, "会議・打合せ #12A731")
+        XCTAssertEqual(custom.subtitle, "進捗確認")
+        // Neither a lookalike name nor the wrong ID is interpreted as a category.
+        XCTAssertNil(TaskCategoryMenu.caption("名前（#12A731）・詳細", key: "task_YYYY").subtitle)
+        XCTAssertNil(TaskCategoryMenu.caption(targets[0].title, key: "task_YYYY").subtitle)
+    }
+
+    func testTaskEditMenuUsesCurrentLabelAndOffersRemovalOnlyForClassifiedTasks() throws {
+        let targets = try XCTUnwrap(try TaskCategoryFixture.list().targets(for: TaskCategoryFixture.owner))
+        let history = TaskCategoryMenu.history(targets) { _, _ in }
+        XCTAssertEqual(history.map(\.title), targets.map(\.title))
+        var codes = [String]()
+        let menu = TaskCategoryMenu.choices(for: targets[1]) { codes.append($0) }
+        let groups = menu.compactMap { $0 as? UIMenu }
+        let selected = groups.flatMap(\.children).compactMap { $0 as? UIAction }.filter { $0.state == .on }
+        XCTAssertEqual(selected.map(\.title), ["デスクワーク"])
+        let clear = try XCTUnwrap(menu.last as? UIAction)
+        XCTAssertEqual(clear.title, "未分類に戻す")
+        let trigger = UIButton(type: .system)
+        trigger.addAction(clear, for: .touchUpInside)
+        trigger.sendActions(for: .touchUpInside)
+        XCTAssertEqual(codes, ["unclassified"])
+        XCTAssertEqual(TaskCategoryMenu.choices(for: targets[2]) { _ in }.count, 7)
+    }
+
     func testCheckMenuManualEventsAndInfoDispatchWithoutKeyboardActions() throws {
         let host = KeyboardViewTestHost(width: 320, height: 250)
         defer { host.close() }
