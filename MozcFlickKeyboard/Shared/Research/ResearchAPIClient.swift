@@ -15,12 +15,16 @@ public final class ResearchAPIClient {
     private let session: URLSession
     private let queue = ResearchSessionQueue()
 
-    public init(baseURL: String) {
-        self.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    public convenience init(baseURL: String) {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
-        self.session = URLSession(configuration: config)
+        self.init(baseURL: baseURL, session: URLSession(configuration: config))
+    }
+
+    init(baseURL: String, session: URLSession) {
+        self.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.session = session
     }
 
     /// 追加: Backend URL が設定済みか。
@@ -90,6 +94,27 @@ public final class ResearchAPIClient {
                 if (try? Data(contentsOf: file)) == body { try? FileManager.default.removeItem(at: file) }
             }
             sendSequentially(files, index: index + 1, url: url, completion: completion)
+        }.resume()
+    }
+
+    /// Load on explicit keyboard menu use only. No device input, scores or session
+    /// history is sent with the request. A missing endpoint is not an empty list.
+    public func fetchTaskCategories(participantID: String,
+                                    completion: @escaping ([TaskCategoryTarget]?) -> Void) {
+        guard TaskCategoryTarget.validOwner(participantID),
+              let url = endpoint("api/research/\(participantID)/task-categories") else {
+            completion(nil)
+            return
+        }
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+        session.dataTask(with: request) { data, response, error in
+            guard error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let data,
+                  let list = try? JSONDecoder().decode(ConfirmedTaskList.self, from: data) else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            let tasks = list.targets(for: participantID)
+            DispatchQueue.main.async { completion(tasks) }
         }.resume()
     }
 

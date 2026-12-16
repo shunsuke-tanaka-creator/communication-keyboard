@@ -113,6 +113,9 @@ public struct PendingQuestion: Codable {
     public var snoozeCount: Int
     public var expiresAt: Date? = nil
     public var relatedID: String? = nil
+    /// Only supplied for real task checks by servers supporting identity-level labels.
+    /// nil (older server, preview or another question) never opens the follow-up.
+    public var unclassifiedTaskIDs: [String]? = nil
     /// 出題時点の文脈スナップショット。
     public let context: ContextSnapshot
 
