@@ -517,19 +517,19 @@ final class KeyboardViewController: UIInputViewController {
             keyboardView.configureTaskCategories(load: nil, save: nil)
             return
         }
-        let active = { [weak self] in
+        let canRead = { [weak self] in
             guard let self else { return false }
             return self.taskCategoriesEnabled && self.narrativeState.participantID == owner
-                && self.narrativeState.backendBaseURL == base && self.pendingCheck == nil
-                && self.currentPending == nil && !self.researchInputMode
+                && self.narrativeState.backendBaseURL == base && !self.researchInputMode
         }
         keyboardView.configureTaskCategories(load: { done in
-            guard active() else { done(nil); return }
+            guard canRead() else { done(nil); return }
             ResearchAPIClient(baseURL: base).fetchTaskCategories(participantID: owner) { tasks in
-                done(active() ? tasks : nil)
+                done(canRead() ? tasks : nil)
             }
-        }, save: { task, code in
-            guard active(), task.participantID == owner else { return false }
+        }, save: { [weak self] task, code in
+            guard let self, canRead(), self.pendingCheck == nil, self.currentPending == nil,
+                  task.participantID == owner else { return false }
             return task.save(activity: code, server: base)
         })
     }

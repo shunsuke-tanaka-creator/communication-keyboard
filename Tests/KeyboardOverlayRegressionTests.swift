@@ -475,6 +475,59 @@ final class KeyboardOverlayRegressionTests: XCTestCase {
         XCTAssertEqual(TaskCategoryMenu.choices(for: targets[2]) { _ in }.count, 7)
     }
 
+    func testTaskHistoryRemainsAvailableWhileFooterQuestionsAreVisible() throws {
+        let host = KeyboardViewTestHost(width: 320, height: 250)
+        defer { host.close() }
+        let view = host.keyboard
+        let targets = try XCTUnwrap(try TaskCategoryFixture.list().targets(for: TaskCategoryFixture.owner))
+        view.configureTaskCategories(load: { $0(targets) }, save: { _, _ in
+            XCTFail("The list must not save a category during a question")
+            return false
+        })
+        func checkReadOnlyTools() throws {
+            host.layout()
+            let tools = try XCTUnwrap(button("作業の一覧", in: view))
+            XCTAssertTrue(tools.isEnabled)
+            XCTAssertEqual(tools.menu?.children.map(\.title), ["作業の一覧"])
+            XCTAssertFalse(view.candidateBar.isHidden)
+        }
+        view.setInfoText("通常の予定")
+        let tools = try XCTUnwrap(button("記録・作業の分類・情報", in: view))
+        XCTAssertEqual(tools.menu?.children.map(\.title), ["記録", "作業の分類", "情報"])
+        let oldRecord = try XCTUnwrap(tools.menu?.children.first as? UIAction)
+        var recordTaps = 0
+        view.onRecordTap = { recordTaps += 1 }
+        view.setCheckPrompt("帰宅しましたか？")
+        try checkReadOnlyTools()
+        XCTAssertNotNil(button("チェック", in: view))
+        let trigger = UIButton(type: .system)
+        trigger.addAction(oldRecord, for: .touchUpInside)
+        trigger.sendActions(for: .touchUpInside)
+        XCTAssertEqual(recordTaps, 0)
+        view.clearCheckPrompt()
+
+        view.showQuestion(try TaskCategoryFixture.question())
+        try checkReadOnlyTools()
+        XCTAssertNotNil(button("今のタスクは？", in: view))
+        view.hideQuestion()
+
+        view.showQuestion(try WeeklyFixture.q())
+        try checkReadOnlyTools()
+        XCTAssertNotNil(button("いつもの作業について", in: view))
+        view.hideQuestion()
+        XCTAssertEqual(tools.menu?.children.map(\.title), ["記録", "作業の分類", "情報"])
+    }
+
+    func testReadOnlyHistoryShowsEntriesAndKeepsFailureSeparateFromEmpty() throws {
+        let targets = try XCTUnwrap(try TaskCategoryFixture.list().targets(for: TaskCategoryFixture.owner))
+        let rows = TaskCategoryMenu.history(targets, readOnly: true) { _, _ in XCTFail("Read-only row mutated history") }
+        XCTAssertEqual(rows.count, targets.count + 1)
+        XCTAssertTrue(rows.allSatisfy { ($0 as? UIAction)?.attributes.contains(.disabled) == true })
+        XCTAssertEqual(rows.dropFirst().map(\.title), targets.map { TaskCategoryMenu.caption($0.title, key: $0.classID).title })
+        XCTAssertEqual(TaskCategoryMenu.history([], readOnly: true) { _, _ in }.first?.title, "確認済みの作業はまだありません")
+        XCTAssertEqual(TaskCategoryMenu.history(nil, readOnly: true) { _, _ in }.first?.title, "作業の一覧を取得できませんでした")
+    }
+
     func testCheckMenuManualEventsAndInfoDispatchWithoutKeyboardActions() throws {
         let host = KeyboardViewTestHost(width: 320, height: 250)
         defer { host.close() }

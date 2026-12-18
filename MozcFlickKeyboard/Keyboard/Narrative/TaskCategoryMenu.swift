@@ -40,10 +40,19 @@ enum TaskCategoryMenu {
         return items
     }
 
-    static func history(_ targets: [TaskCategoryTarget]?, pick: @escaping (TaskCategoryTarget, String) -> Void) -> [UIMenuElement] {
+    static func history(_ targets: [TaskCategoryTarget]?, readOnly: Bool = false,
+                        pick: @escaping (TaskCategoryTarget, String) -> Void) -> [UIMenuElement] {
         guard let targets, !targets.isEmpty else {
             let title = targets == nil ? "作業の一覧を取得できませんでした" : "確認済みの作業はまだありません"
             return [UIAction(title: title, attributes: .disabled) { _ in }]
+        }
+        if readOnly {
+            let notice = UIAction(title: "確認が表示されている間は閲覧のみ", attributes: .disabled) { _ in }
+            let rows = targets.map { task in
+                let text = caption(task.title, key: task.classID)
+                return UIAction(title: text.title, subtitle: text.subtitle, attributes: .disabled) { _ in }
+            }
+            return [notice] + rows
         }
         // A long history should not allocate 24 buttons per ID up front.
         return targets.map { task in
