@@ -1,0 +1,56 @@
+{
+  "pending": {
+    "id": "ea5ce4c0-72c0-4407-8b54-cef199b6afc3",
+    "participantID": "weekly-fixture",
+    "kind": "weeklyRoutineCheck",
+    "prompt": "火曜日によく記録している作業について教えてください。前回は10月20日10:00に確認しました。今日はどうですか？",
+    "options": [
+      {
+        "label": "もうやった",
+        "value": "routine_done"
+      },
+      {
+        "label": "これからやる",
+        "value": "routine_later_today"
+      },
+      {
+        "label": "今日はしない",
+        "value": "routine_not_today"
+      },
+      {
+        "label": "回答しない",
+        "value": "routine_skip"
+      }
+    ],
+    "allowFreeText": false,
+    "eventType": "weekly_routine:2026-10-27",
+    "detectedAt": "2026-10-27T11:00:00.000+09:00",
+    "questionShownAt": null,
+    "snoozeCount": 0,
+    "expiresAt": "2026-10-27T11:30:00.000+09:00",
+    "context": {
+      "time_of_day": "afternoon",
+      "typing_active": false,
+      "calendar_busy": false,
+      "external_trigger": "server-v2"
+    },
+    "weeklyRoutine": {
+      "task_id": "task_lab",
+      "weeks": 3,
+      "usual_minute": 600
+    }
+  },
+  "answer": {
+    "participant_id": "weekly-fixture",
+    "event_id": "ea5ce4c0-72c0-4407-8b54-cef199b6afc3",
+    "question": {
+      "kind": "weeklyRoutineCheck",
+      "prompt": "火曜日によく記録している作業について教えてください。前回は10月20日10:00に確認しました。今日はどうですか？"
+    },
+    "answer": {
+      "label": "routine_done"
+    },
+    "detected_at": "2026-10-27T11:00:00.000+09:00",
+    "answered_at": "2026-10-27T11:00:00.000+09:00"
+  }
+}

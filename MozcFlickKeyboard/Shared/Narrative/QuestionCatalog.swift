@@ -29,6 +29,10 @@ public enum QuestionCatalog {
             // Identities/options come from the server; no local GPS or task-to-place shortcut.
             return QuestionTemplate(kind: kind, prompt: kind == .placeCheck ? "今いる拠点は？" : "今のタスクは？",
                 options: [], allowFreeText: false, cooldown: 3600, maxPerDay: 2)
+        case .weeklyRoutineCheck:
+            // Only the server can supply a learned routine. No local trigger or synthetic choices.
+            return QuestionTemplate(kind: kind, prompt: "いつもの作業について", options: [],
+                                    allowFreeText: false, cooldown: 0, maxPerDay: 1)
         case .supportOutcome:
             return QuestionTemplate(kind: kind, prompt: "先ほどの提案はどうでしたか？", options: [], allowFreeText: false, cooldown: 3600, maxPerDay: 2)
         case .morningGoal:

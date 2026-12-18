@@ -206,7 +206,11 @@ final class KeyboardView: UIView {
     private let laterButton = UIButton(type: .system)
     private var categoryPromptID: UUID?
     private var categoryReceipt: (id: UUID, previous: String?)?
-    private(set) var isAskingForTask = false
+    private(set) var isShowingFooterQuestion = false
+    var canOfferRoutineInFooter: Bool {
+        toolsAvailable && surface == .typing && checkButton.isHidden && categoryPromptID == nil
+    }
+    private var footerSkipOption: QuestionOption?
     private var categoryMenuID = UUID()
     private var saveCategory: TaskCategoryMenu.Save?
     private lazy var categoryBar: UIStackView = {
@@ -225,7 +229,8 @@ final class KeyboardView: UIView {
         minimum.isActive = true
         laterButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            if self.isAskingForTask { self.onQuestionSnooze?() }
+            if let option = self.footerSkipOption { self.onQuestionOption?(option) }
+            else if self.isShowingFooterQuestion { self.onQuestionSnooze?() }
             else { self.dismissTaskCategory() }
         }, for: .touchUpInside)
         return bar
@@ -235,7 +240,7 @@ final class KeyboardView: UIView {
     private var englishCandidates: [ConversionCandidate] = []
     var toolsAvailable = true {
         didSet {
-            toolsButton.isEnabled = toolsAvailable && surface == .typing && !isAskingForTask
+            toolsButton.isEnabled = toolsAvailable && surface == .typing && !isShowingFooterQuestion
             if !toolsAvailable { configureTaskCategories(load: nil, save: nil) }
         }
     }
@@ -598,18 +603,21 @@ final class KeyboardView: UIView {
 
     /// The identity question is passive too. Long histories scroll in the native
     /// menu; on a compact phone the user never has to scroll just to defer.
-    private func askForTask(_ question: PendingQuestion) {
+    private func showFooterQuestion(_ question: PendingQuestion) {
         dismissTaskCategory()
         let promptID = UUID()
         categoryPromptID = promptID
-        isAskingForTask = true
+        isShowingFooterQuestion = true
+        let routine = question.kind == .weeklyRoutineCheck
+        footerSkipOption = routine ? question.options.first(where: { $0.value == "routine_skip" }) : nil
+        laterButton.setTitle(routine ? "見送る" : "あとで", for: .normal)
         toolsButton.isEnabled = false // the ordinary question already owns this slot
         UIView.performWithoutAnimation {
-            taskCategoryButton.setTitle("今のタスクは？", for: .normal)
+            taskCategoryButton.setTitle(routine ? "いつもの作業について" : "今のタスクは？", for: .normal)
             taskCategoryButton.layoutIfNeeded()
         }
         taskCategoryButton.accessibilityHint = question.prompt
-        laterButton.accessibilityHint = "タスクの確認をあとにします"
+        laterButton.accessibilityHint = routine ? "今回は回答しません" : "タスクの確認をあとにします"
         taskCategoryButton.menu = UIMenu(title: question.prompt, children: question.options.map { option in
             let text = TaskCategoryMenu.caption(option.label, key: option.value)
             return UIAction(title: text.title, subtitle: text.subtitle) { [weak self] _ in
@@ -652,7 +660,9 @@ final class KeyboardView: UIView {
     func dismissTaskCategory() {
         guard categoryPromptID != nil else { return }
         categoryPromptID = nil
-        isAskingForTask = false
+        isShowingFooterQuestion = false
+        footerSkipOption = nil
+        laterButton.setTitle("あとで", for: .normal)
         toolsButton.isEnabled = toolsAvailable && surface == .typing
         taskCategoryButton.menu = nil
         categoryBar.isHidden = true
@@ -702,10 +712,15 @@ final class KeyboardView: UIView {
     }
 
     func showQuestion(_ pending: PendingQuestion, isPreview: Bool = false) {
+        if pending.kind == .weeklyRoutineCheck {
+            // Never take over the keyboard or interrupt another prompt or safety check.
+            if !isPreview && canOfferRoutineInFooter { showFooterQuestion(pending) }
+            return
+        }
         if !isPreview, pending.kind == .taskCheck, pending.context.externalTrigger == "server-v2",
            pending.unclassifiedTaskIDs != nil, !pending.allowFreeText, !pending.options.isEmpty,
            surface == .typing, checkButton.isHidden, saveCategory != nil {
-            askForTask(pending)
+            showFooterQuestion(pending)
             return
         }
         questionBanner.showQuestion(pending, isPreview: isPreview)

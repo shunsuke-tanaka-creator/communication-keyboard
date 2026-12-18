@@ -303,6 +303,46 @@ final class KeyboardOverlayRegressionTests: XCTestCase {
         XCTAssertTrue(spy.events.isEmpty)
     }
 
+    func testWeeklyPromptKeepsTypingAndAllChoicesSeparateFromTaskCategories() throws {
+        let host = KeyboardViewTestHost(width: 320, height: 250)
+        defer { host.close() }
+        let view = host.keyboard
+        let q = try WeeklyFixture.q()
+        let spy = OverlayActionSpy()
+        view.actionDelegate = spy
+        var selected: [String] = []
+        view.onQuestionOption = { [weak view] option in selected.append(option.value); view?.hideQuestion() }
+        view.update(with: result(count: 16))
+        host.layout()
+        try tap("候補一覧を開く", in: view.candidateBar)
+        for option in q.options {
+            view.showQuestion(q)
+            host.layout()
+            XCTAssertTrue(view.questionBanner.isHidden)
+            XCTAssertFalse(view.candidateList.isHidden)
+            let chip = try XCTUnwrap(button("いつもの作業について", in: view))
+            let menu = try XCTUnwrap(chip.menu)
+            XCTAssertEqual(menu.title, q.prompt)
+            let actions = menu.children.compactMap { $0 as? UIAction }
+            XCTAssertEqual(actions.map(\.title), q.options.map(\.label))
+            let trigger = UIButton(type: .system)
+            trigger.addAction(try XCTUnwrap(actions.first { $0.title == option.label }), for: .touchUpInside)
+            trigger.sendActions(for: .touchUpInside)
+            trigger.sendActions(for: .touchUpInside) // stale action must be inert
+        }
+        XCTAssertEqual(selected, q.options.map(\.value))
+        view.showQuestion(q); host.layout()
+        try tap("見送る", in: view)
+        XCTAssertEqual(selected.last, "routine_skip")
+        XCTAssertTrue(spy.events.isEmpty)
+        view.showQuestion(q, isPreview: true)
+        XCTAssertFalse(view.isShowingFooterQuestion)
+        view.setCheckPrompt("テスト用の安全確認")
+        view.showQuestion(q)
+        XCTAssertFalse(view.isShowingFooterQuestion)
+        XCTAssertTrue(view.questionBanner.isHidden)
+    }
+
     func testTaskDeferralNeverInterruptsConversionOrSavesAnUnknownID() throws {
         let host = KeyboardViewTestHost(width: 320, height: 250)
         defer { host.close() }
@@ -320,23 +360,23 @@ final class KeyboardOverlayRegressionTests: XCTestCase {
         host.layout()
         view.showQuestion(q)
         host.layout()
-        XCTAssertTrue(view.isAskingForTask)
+        XCTAssertTrue(view.isShowingFooterQuestion)
         XCTAssertFalse(view.candidateList.isHidden)
         XCTAssertEqual(view.bounds.height, 250, accuracy: 0.5)
         try tap("あとで", in: view)
         host.layout()
-        XCTAssertFalse(view.isAskingForTask)
+        XCTAssertFalse(view.isShowingFooterQuestion)
         XCTAssertFalse(view.candidateList.isHidden)
         XCTAssertEqual(snoozed, 1)
         XCTAssertEqual(saved, 0)
         XCTAssertTrue(spy.events.isEmpty)
         view.showQuestion(q, isPreview: true)
-        XCTAssertFalse(view.isAskingForTask)
+        XCTAssertFalse(view.isShowingFooterQuestion)
         XCTAssertFalse(view.questionBanner.isHidden)
         view.hideQuestion()
         q.unclassifiedTaskIDs = nil
         view.showQuestion(q) // old servers use the pre-existing question UI
-        XCTAssertFalse(view.isAskingForTask)
+        XCTAssertFalse(view.isShowingFooterQuestion)
         XCTAssertFalse(view.questionBanner.isHidden)
     }
 

@@ -39,6 +39,8 @@ public enum QuestionKind: String, Codable, CaseIterable {
     case supportOutcome
     case placeCheck
     case taskCheck
+    /// A server-issued, participant-specific invitation; not an observed activity.
+    case weeklyRoutineCheck
 }
 
 // MARK: - 質問テンプレート

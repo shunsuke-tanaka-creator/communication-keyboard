@@ -52,7 +52,8 @@ public final class RemoteRepository {
 
     @discardableResult
     public func save(_ event: NarrativeEvent) -> Bool {
-        guard outbox.enqueue(event, route: "api/narrative-events", id: event.eventID) else { return false }
+        guard outbox.enqueue(event, route: "api/narrative-events", id: event.eventID,
+                             boundTo: event.question.kind == .weeklyRoutineCheck ? baseURL : nil) else { return false }
         flushUnsent()
         return true
     }

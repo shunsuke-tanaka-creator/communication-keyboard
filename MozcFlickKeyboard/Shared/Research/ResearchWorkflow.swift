@@ -84,6 +84,11 @@ public enum ResearchWorkflow {
     }
     @discardableResult
     public static func questionState(_ q: PendingQuestion, _ value: String) -> Bool {
+        if q.kind == .weeklyRoutineCheck {
+            let event = ResearchWorkflowEvent(kind: "question_state",
+                payload: ["question_id": .string(q.id), "state": .string(value)], participantID: q.participantID)
+            return enqueue(event, boundTo: NarrativeState().backendBaseURL)
+        }
         return emit(kind: "question_state", payload: ["question_id": .string(q.id), "state": .string(value)])
     }
     public static func syncPreferences() {
@@ -163,8 +168,8 @@ public enum ResearchPresentation {
         var notificationOnly: Bool? = nil
 
         func canContinueInKeyboard(_ q: PendingQuestion) -> Bool {
-            notificationOnly == true && id == q.id && q.kind == .taskCheck
-                && q.context.externalTrigger == "server-v2" && q.unclassifiedTaskIDs != nil
+            notificationOnly == true && id == q.id && q.context.externalTrigger == "server-v2"
+                && (q.kind == .weeklyRoutineCheck || (q.kind == .taskCheck && q.unclassifiedTaskIDs != nil))
         }
     }
     private static var displays: [Display] {
@@ -188,7 +193,7 @@ public enum ResearchPresentation {
         guard (q.kind != .breakCheck && !q.isAdaptiveSupport) || p.interventionsEnabled else { return false }
         let today = displays.filter { ResearchClock.calendar.isDate($0.at, inSameDayAs: now) }
         if continuingScheduledTask, today.contains(where: { $0.canContinueInKeyboard(q) }) { return true }
-        if allowingRedisplay, q.kind == .currentState, today.contains(where: { $0.id == q.id }) { return true }
+        if allowingRedisplay, q.kind == .currentState || q.kind == .weeklyRoutineCheck, today.contains(where: { $0.id == q.id }) { return true }
         guard !today.contains(where: { $0.id == q.id }), today.count < p.dailyLimit else { return false }
         if q.kind == .breakCheck && today.filter({ $0.intervention }).count >= p.interventionLimit { return false }
         if q.isAdaptiveSupportFollowup { return true }

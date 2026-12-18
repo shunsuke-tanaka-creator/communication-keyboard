@@ -119,18 +119,28 @@ public final class ResearchAPIClient {
     }
 
     /// 追加: サーバーの最新質問1件を取得する。無い・失敗は nil（main スレッドで返す）。
-    public func fetchPendingQuestion(participantID: String,
+    public func fetchPendingQuestion(participantID: String, weeklyRoutine: Bool = false,
                                      completion: @escaping (PendingQuestion?) -> Void) {
         let encoded = participantID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? participantID
-        guard let url = endpoint("api/questions/pending/\(encoded)") else {
+        guard let base = endpoint("api/questions/pending/\(encoded)"),
+              var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
             completion(nil)
             return
         }
-        session.dataTask(with: url) { data, response, error in
+        if weeklyRoutine {
+            components.queryItems = [URLQueryItem(name: "weekly_routine", value: "true")]
+        }
+        guard let url = components.url else {
+            completion(nil)
+            return
+        }
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        session.dataTask(with: request) { data, response, error in
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             NSLog("[MFK-Research] pending question status=\(code) error=\(String(describing: error))") // 追加: デバッグ
             guard error == nil, code == 200, let data,
-                  let question = try? NarrativeJSON.decoder.decode(PendingQuestion.self, from: data) else {
+                  let question = try? NarrativeJSON.decoder.decode(PendingQuestion.self, from: data),
+                  question.kind != .weeklyRoutineCheck || (weeklyRoutine && question.participantID == participantID) else {
                 DispatchQueue.main.async { completion(nil) }
                 return
             }
@@ -138,18 +148,48 @@ public final class ResearchAPIClient {
         }.resume()
     }
 
+    /// Recheck exactly the existing question. Unlike a pending poll this GET must
+    /// not allocate a new question, consume a slot or substitute a different task.
+    public func recheckWeeklyRoutine(participantID: String, questionID: String,
+                                     completion: @escaping (WeeklyRoutineLookup) -> Void) {
+        guard TaskCategoryTarget.validOwner(participantID), !questionID.isEmpty,
+              let base = endpoint("api/questions/pending/\(participantID)"),
+              var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            completion(.withdrawn); return
+        }
+        parts.queryItems = [URLQueryItem(name: "weekly_routine", value: "true"),
+                            URLQueryItem(name: "weekly_question_id", value: questionID)]
+        guard let url = parts.url else { completion(.withdrawn); return }
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
+        session.dataTask(with: request) { data, response, error in
+            let status = (response as? HTTPURLResponse)?.statusCode
+            let result: WeeklyRoutineLookup
+            if error != nil || status == nil || status == 429 || (status ?? 0) >= 500 {
+                result = .unavailable
+            } else if status == 200, let data,
+                      let q = try? NarrativeJSON.decoder.decode(PendingQuestion.self, from: data),
+                      q.kind == .weeklyRoutineCheck, q.participantID == participantID, q.id == questionID {
+                result = .current(q)
+            } else {
+                result = .withdrawn
+            }
+            DispatchQueue.main.async { completion(result) }
+        }.resume()
+    }
+
     /// 追加: 設定に応じて実質問またはサーバー評価済みプレビュー候補を取得する。
     public func fetchProposal(participantID: String,
-                              source: ProposalDataSource,
+                              source: ProposalDataSource, weeklyRoutine: Bool = false,
                               completion: @escaping (ProposalCandidate?) -> Void) {
         switch ProposalFetchRoute.route(for: source) {
         case .pending:
-            fetchPendingQuestion(participantID: participantID) { question in
+            fetchPendingQuestion(participantID: participantID, weeklyRoutine: weeklyRoutine) { question in
                 completion(question.map { ProposalCandidate(question: $0, isPreview: false) })
             }
         case .preview(let dataMode):
             fetchPreview(participantID: participantID, dataMode: dataMode) { response in
-                completion(response?.question.map { ProposalCandidate(question: $0, isPreview: true) })
+                guard let q = response?.question, q.kind != .weeklyRoutineCheck else { completion(nil); return }
+                completion(ProposalCandidate(question: q, isPreview: true))
             }
         }
     }
